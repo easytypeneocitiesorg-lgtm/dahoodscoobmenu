@@ -56,12 +56,21 @@ local function new(class, props, par)
 end
 local function round(o, r) new("UICorner", {CornerRadius = UDim.new(0, r or 6)}, o) return o end
 
+--// Feature registry (used by keybinds)
+local features, featureOrder = {}, {}
+local function registerFeature(name, toggleFn, getFn)
+    if not features[name] then table.insert(featureOrder, name) end
+    features[name] = {Toggle = toggleFn, Get = getFn}
+end
+local waitingForKey = false
+
 --// Window
 local WIN_W, WIN_H = 540, 380
 local gui = new("ScreenGui", {
     Name = "UtilMenu", ResetOnSpawn = false, DisplayOrder = 999999,
     IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, parent)
+registerFeature("Show / hide menu", function() gui.Enabled = not gui.Enabled end, function() return gui.Enabled end)
 
 local main = new("Frame", {
     Size = UDim2.fromOffset(WIN_W, WIN_H), Position = UDim2.new(0.5, -WIN_W/2, 0.5, -WIN_H/2),
@@ -153,7 +162,7 @@ minBtn.MouseButton1Click:Connect(function()
     minBtn.Text = minimized and "+" or "-"
 end)
 UIS.InputBegan:Connect(function(i, gp)
-    if gp then return end
+    if gp or waitingForKey then return end
     if TOGGLE_KEYS[i.KeyCode] then gui.Enabled = not gui.Enabled end
 end)
 
@@ -251,7 +260,10 @@ local function toggle(text, cb)
         tween(knob, {Position = s and UDim2.fromOffset(20,2) or UDim2.fromOffset(2,2)})
         if not silent then cb(s) end
     end
-    hit.MouseButton1Click:Connect(function() obj.Set(not state) end)
+    function obj.Get() return state end
+    function obj.Toggle() obj.Set(not state) end
+    hit.MouseButton1Click:Connect(obj.Toggle)
+    registerFeature(text, obj.Toggle, obj.Get)
     return obj
 end
 
@@ -305,9 +317,8 @@ local function slider(text, min, max, default, step, cb)
     end)
 end
 
--- Player dropdown (auto-refreshing)
-local dropdowns = {}
-local function playerDropdown(prompt, filter, onPick)
+-- Shared dropdown builder
+local function buildDropdown(prompt)
     local btn = new("TextButton", {
         Size = UDim2.new(1,0,0,30), BackgroundColor3 = C.PANEL, Text = "  " .. prompt, TextColor3 = C.TEXT,
         Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
@@ -332,42 +343,75 @@ local function playerDropdown(prompt, filter, onPick)
 
     local api = {}
     function api.setText(t) btn.Text = "  " .. (t or prompt) end
-    function api.refresh()
+    function api.clear()
         for _, c in ipairs(list:GetChildren()) do
             if c:IsA("TextButton") or c.Name == "Empty" then c:Destroy() end
         end
+    end
+    function api.addItem(text, onClick)
+        local b = new("TextButton", {
+            Size = UDim2.new(1,-4,0,24), BackgroundColor3 = C.PANEL, BorderSizePixel = 0, AutoButtonColor = false,
+            Text = "  " .. text, TextColor3 = C.TEXT, Font = Enum.Font.Gotham, TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, list)
+        round(b, 4)
+        b.MouseEnter:Connect(function() tween(b, {BackgroundColor3 = C.HOVER}) end)
+        b.MouseLeave:Connect(function() tween(b, {BackgroundColor3 = C.PANEL}) end)
+        b.MouseButton1Click:Connect(function()
+            list.Visible = false
+            arrow.Text = "v"
+            onClick()
+        end)
+    end
+    function api.empty(text)
+        new("TextLabel", {
+            Name = "Empty", Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1, Text = text,
+            TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11,
+        }, list)
+    end
+    api._btn, api._list, api._arrow = btn, list, arrow
+    return api
+end
+
+-- Player dropdown (auto-refreshing)
+local dropdowns = {}
+local function playerDropdown(prompt, filter, onPick)
+    local api = buildDropdown(prompt)
+    function api.refresh()
+        api.clear()
         local count = 0
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LP and filter(p) then
                 count += 1
-                local b = new("TextButton", {
-                    Size = UDim2.new(1,-4,0,24), BackgroundColor3 = C.PANEL, BorderSizePixel = 0, AutoButtonColor = false,
-                    Text = "  " .. p.DisplayName .. "  (@" .. p.Name .. ")", TextColor3 = C.TEXT,
-                    Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-                    TextTruncate = Enum.TextTruncate.AtEnd,
-                }, list)
-                round(b, 4)
-                b.MouseEnter:Connect(function() tween(b, {BackgroundColor3 = C.HOVER}) end)
-                b.MouseLeave:Connect(function() tween(b, {BackgroundColor3 = C.PANEL}) end)
-                b.MouseButton1Click:Connect(function()
-                    list.Visible = false
-                    arrow.Text = "v"
-                    onPick(p, api)
-                end)
+                api.addItem(p.DisplayName .. "  (@" .. p.Name .. ")", function() onPick(p, api) end)
             end
         end
-        if count == 0 then
-            new("TextLabel", {
-                Name = "Empty", Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1, Text = "No players",
-                TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11,
-            }, list)
-        end
+        if count == 0 then api.empty("No players") end
     end
-    btn.MouseButton1Click:Connect(function()
-        list.Visible = not list.Visible
-        arrow.Text = list.Visible and "^" or "v"
+    api._btn.MouseButton1Click:Connect(function()
+        api._list.Visible = not api._list.Visible
+        api._arrow.Text = api._list.Visible and "^" or "v"
     end)
     table.insert(dropdowns, api)
+    return api
+end
+
+-- String list dropdown (refreshes when opened)
+local function listDropdown(prompt, getItems, onPick)
+    local api = buildDropdown(prompt)
+    function api.refresh()
+        api.clear()
+        local items = getItems()
+        if #items == 0 then api.empty("Nothing here") end
+        for _, name in ipairs(items) do
+            api.addItem(name, function() onPick(name, api) end)
+        end
+    end
+    api._btn.MouseButton1Click:Connect(function()
+        api._list.Visible = not api._list.Visible
+        api._arrow.Text = api._list.Visible and "^" or "v"
+        if api._list.Visible then api.refresh() end
+    end)
     return api
 end
 
@@ -407,24 +451,26 @@ local specDrop = playerDropdown("Select player to spectate",
         end)
     end)
 
-button("Stop spectating", function()
+local function doStopSpectating()
     selected = nil
     stopSpectate()
     specDrop.setText("Select player to spectate")
-end)
+end
+button("Stop spectating", doStopSpectating)
+registerFeature("Stop spectating", doStopSpectating)
 
-button("Teleport to spectated player", function()
+local function doTpToSpectated()
     local plr = selected
     if not plr then return notify("Spectate someone first") end
     local theirRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
     local myR = myRoot()
     if not (theirRoot and myR) then return notify("Player has no character") end
     myR.CFrame = theirRoot.CFrame * CFrame.new(0, 0, 3)
-    selected = nil
-    stopSpectate()
-    specDrop.setText("Select player to spectate")
+    doStopSpectating()
     notify("Teleported")
-end)
+end
+button("Teleport to spectated player", doTpToSpectated)
+registerFeature("Teleport to spectated player", doTpToSpectated)
 
 LP.CharacterAdded:Connect(function()
     if selected then task.wait(0.3) applySpectate(selected) end
@@ -472,11 +518,7 @@ playerDropdown("Remove ally",
 
 Players.PlayerAdded:Connect(function() task.defer(refreshDropdowns) end)
 Players.PlayerRemoving:Connect(function(p)
-    if p == selected then
-        selected = nil
-        stopSpectate()
-        specDrop.setText("Select player to spectate")
-    end
+    if p == selected then doStopSpectating() end
     if p == bringTarget then
         bringTarget = nil
         bringDrop.setText("Select player to bring")
@@ -616,8 +658,8 @@ else
 end
 
 section("Aimlock")
-toggle("Enable (hold right click)", function(on) Settings.Aim = on end)
-toggle("Show FOV circle", function(on) Settings.ShowFOV = on end)
+toggle("Aimlock (hold RMB)", function(on) Settings.Aim = on end)
+toggle("Show aimlock FOV", function(on) Settings.ShowFOV = on end)
 toggle("Team check", function(on) Settings.TeamCheck = on end)
 toggle("Wall check", function(on) Settings.WallCheck = on end)
 button("Target part: Head", function(b)
@@ -629,7 +671,7 @@ slider("Smoothness", 0.05, 1, Settings.Smooth, 0.05, function(v) Settings.Smooth
 
 section("Silent aim")
 local silentToggle
-silentToggle = toggle("Enable silent aim", function(on)
+silentToggle = toggle("Silent aim", function(on)
     if on and not hookOK then
         silentToggle.Set(false, true)
         return notify("Executor lacks hookmetamethod")
@@ -637,7 +679,7 @@ silentToggle = toggle("Enable silent aim", function(on)
     Settings.Silent = on
     state.Enabled = on
 end)
-toggle("Show silent FOV circle", function(on) Settings.ShowSilentFOV = on end)
+toggle("Show silent FOV", function(on) Settings.ShowSilentFOV = on end)
 slider("Silent FOV radius", 20, 800, Settings.SilentFOV, 5, function(v) Settings.SilentFOV = v end)
 slider("Prediction", 0, 0.3, Settings.Prediction, 0.005, function(v)
     Settings.Prediction = v
@@ -676,6 +718,120 @@ button("Rejoin server", function()
 end)
 section("Menu")
 button("Unload menu", function() closeBtn.MouseButton1Click:Fire() end)
+
+--// TAB: KEYBINDS
+newTab("Keybinds")
+local binds = {}
+local pickedFeature, pickedKey
+
+local function keyName(k)
+    if k == Enum.UserInputType.MouseButton3 then return "Middle Mouse" end
+    return k.Name
+end
+
+section("Add keybind")
+listDropdown("Select feature",
+    function()
+        local t = {}
+        for _, n in ipairs(featureOrder) do table.insert(t, n) end
+        return t
+    end,
+    function(name, api)
+        pickedFeature = name
+        api.setText(name)
+    end)
+
+local keyBtn
+keyBtn = button("Key: click to set", function(b)
+    waitingForKey = true
+    b.Text = "Press a key... (Esc cancels)"
+end)
+
+local bindsHolder
+local function refreshBinds()
+    for _, c in ipairs(bindsHolder:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
+    end
+    local names = {}
+    for n in pairs(binds) do table.insert(names, n) end
+    table.sort(names)
+    if #names == 0 then
+        local e = new("Frame", {Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1}, bindsHolder)
+        new("TextLabel", {
+            Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "No keybinds yet",
+            TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        }, e)
+        return
+    end
+    for _, n in ipairs(names) do
+        local row = new("Frame", {Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.PANEL, BorderSizePixel = 0}, bindsHolder)
+        round(row, 5)
+        new("TextLabel", {
+            Size = UDim2.new(1,-40,1,0), Position = UDim2.fromOffset(8,0), BackgroundTransparency = 1,
+            Text = n .. "   [" .. keyName(binds[n]) .. "]", TextColor3 = C.TEXT, Font = Enum.Font.Gotham,
+            TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, row)
+        local x = new("TextButton", {
+            Size = UDim2.fromOffset(22,18), Position = UDim2.new(1,-28,0.5,-9), BackgroundColor3 = C.OFF,
+            Text = "x", TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false,
+        }, row)
+        round(x, 4)
+        x.MouseButton1Click:Connect(function()
+            binds[n] = nil
+            refreshBinds()
+            notify("Removed keybind")
+        end)
+    end
+end
+
+button("Bind key", function()
+    if not pickedFeature then return notify("Select a feature first") end
+    if not pickedKey then return notify("Set a key first") end
+    binds[pickedFeature] = pickedKey
+    refreshBinds()
+    notify(pickedFeature .. " -> " .. keyName(pickedKey))
+end)
+
+section("Active keybinds")
+bindsHolder = new("Frame", {
+    Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    LayoutOrder = nextOrder(),
+}, content)
+new("UIListLayout", {Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder}, bindsHolder)
+refreshBinds()
+
+UIS.InputBegan:Connect(function(i, gp)
+    if waitingForKey then
+        if i.UserInputType == Enum.UserInputType.Keyboard then
+            waitingForKey = false
+            if i.KeyCode == Enum.KeyCode.Escape then
+                keyBtn.Text = pickedKey and ("Key: " .. keyName(pickedKey)) or "Key: click to set"
+            else
+                pickedKey = i.KeyCode
+                keyBtn.Text = "Key: " .. keyName(pickedKey)
+            end
+        elseif i.UserInputType == Enum.UserInputType.MouseButton3 then
+            waitingForKey = false
+            pickedKey = Enum.UserInputType.MouseButton3
+            keyBtn.Text = "Key: " .. keyName(pickedKey)
+        end
+        return
+    end
+    if gp then return end
+    for name, key in pairs(binds) do
+        if i.KeyCode == key or i.UserInputType == key then
+            local f = features[name]
+            if f then
+                f.Toggle()
+                if f.Get then
+                    notify(name .. ": " .. (f.Get() and "ON" or "OFF"))
+                else
+                    notify(name)
+                end
+            end
+        end
+    end
+end)
 
 --// Targeting / ESP logic
 local function isEnemy(p)
@@ -771,6 +927,29 @@ local function w2s(pos)
     return Vector2.new(v.X, v.Y), on, v.Z
 end
 
+--// Aimlock: runs right after the camera script so it keeps the mouse lock
+local AIM_STEP = "ScoobisAimlock"
+pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
+local lastBehavior = UIS.MouseBehavior
+RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 1, function()
+    local c = cam()
+    if not c then return end
+    local rmb = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    if not (Settings.Aim and rmb) then
+        lastBehavior = UIS.MouseBehavior
+        return
+    end
+    if lastBehavior == Enum.MouseBehavior.LockCenter then
+        UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+    end
+    local t = getTarget(Settings.FOV)
+    if t then
+        local goal = CFrame.new(c.CFrame.Position, t.Position)
+        c.CFrame = c.CFrame:Lerp(goal, Settings.Smooth)
+    end
+end)
+
+--// Main render loop (circles, silent aim target, ESP)
 local loop = RunService.RenderStepped:Connect(function()
     local c = cam()
     if not c then return end
@@ -791,14 +970,6 @@ local loop = RunService.RenderStepped:Connect(function()
         state.Target = getTarget(Settings.SilentFOV)
     else
         state.Target = nil
-    end
-
-    if Settings.Aim and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-        local t = getTarget(Settings.FOV)
-        if t then
-            local goal = CFrame.new(c.CFrame.Position, t.Position)
-            c.CFrame = c.CFrame:Lerp(goal, Settings.Smooth)
-        end
     end
 
     if not hasDrawing then return end
@@ -867,6 +1038,7 @@ end)
 
 _G.__ExtraCleanup = function()
     loop:Disconnect()
+    pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
     state.Enabled = false
     state.Target = nil
     if fovCircle then pcall(function() fovCircle:Remove() end) end
