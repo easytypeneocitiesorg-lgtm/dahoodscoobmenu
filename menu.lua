@@ -1,9 +1,17 @@
---// Utility Menu - tabbed UI
+--// Da Hood Scoobis Menu - tabbed UI
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local LP = Players.LocalPlayer
+local Mouse = LP:GetMouse()
+
+local MENU_NAME = "Da Hood Scoobis Menu"
+local TOGGLE_KEYS = {
+    [Enum.KeyCode.Insert] = true,
+    [Enum.KeyCode.RightShift] = true,
+}
+local genv = (getgenv and getgenv()) or _G
 
 local function getParent()
     local ok, hui = pcall(function() return gethui and gethui() end)
@@ -68,7 +76,7 @@ new("Frame", {Size = UDim2.new(1,0,0,10), Position = UDim2.new(0,0,1,-10), Backg
 new("Frame", {Size = UDim2.fromOffset(3,16), Position = UDim2.fromOffset(12,9), BackgroundColor3 = C.ACCENT, BorderSizePixel = 0}, titleBar)
 new("TextLabel", {
     Size = UDim2.new(1,-100,1,0), Position = UDim2.fromOffset(22,0), BackgroundTransparency = 1,
-    Text = "Da Hood Scoobis Menu V0.4", TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 13,
+    Text = MENU_NAME, TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 13,
     TextXAlignment = Enum.TextXAlignment.Left,
 }, titleBar)
 
@@ -95,9 +103,9 @@ local pageHolder = new("Frame", {
     Size = UDim2.new(1,-138,1,-10), Position = UDim2.fromOffset(134,5), BackgroundTransparency = 1,
 }, body)
 
-local hint = new("TextLabel", {
+new("TextLabel", {
     Size = UDim2.new(0,130,0,18), Position = UDim2.new(0,0,1,-22), BackgroundTransparency = 1,
-    Text = "RightShift: hide / show", TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 10,
+    Text = "Insert / RShift: hide", TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 10,
 }, body)
 
 --// Toast
@@ -118,7 +126,7 @@ local function notify(text)
     end)
 end
 
---// Drag / minimize / hotkey
+--// Drag / minimize / hotkeys
 do
     local dragging, startPos, startInput
     titleBar.InputBegan:Connect(function(i)
@@ -145,7 +153,8 @@ minBtn.MouseButton1Click:Connect(function()
     minBtn.Text = minimized and "+" or "-"
 end)
 UIS.InputBegan:Connect(function(i, gp)
-    if not gp and i.KeyCode == Enum.KeyCode.RightShift then gui.Enabled = not gui.Enabled end
+    if gp then return end
+    if TOGGLE_KEYS[i.KeyCode] then gui.Enabled = not gui.Enabled end
 end)
 
 --// Tabs
@@ -264,7 +273,7 @@ local function slider(text, min, max, default, step, cb)
     round(fill, 3)
     local hit = new("TextButton", {Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = ""}, row)
 
-    local function fmt(v) return step < 1 and string.format("%.2f", v) or tostring(math.floor(v + 0.5)) end
+    local function fmt(v) return step < 1 and string.format("%.3f", v) or tostring(math.floor(v + 0.5)) end
     local function setValue(v, silent)
         v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
         fill.Size = UDim2.fromScale((v - min) / (max - min), 1)
@@ -325,7 +334,7 @@ local function playerDropdown(prompt, filter, onPick)
     function api.setText(t) btn.Text = "  " .. (t or prompt) end
     function api.refresh()
         for _, c in ipairs(list:GetChildren()) do
-            if c:IsA("TextButton") then c:Destroy() end
+            if c:IsA("TextButton") or c.Name == "Empty" then c:Destroy() end
         end
         local count = 0
         for _, p in ipairs(Players:GetPlayers()) do
@@ -349,9 +358,9 @@ local function playerDropdown(prompt, filter, onPick)
         end
         if count == 0 then
             new("TextLabel", {
-                Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1, Text = "No players", TextColor3 = C.MUTED,
-                Font = Enum.Font.Gotham, TextSize = 11,
-            }, list).Name = "Empty"
+                Name = "Empty", Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1, Text = "No players",
+                TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11,
+            }, list)
         end
     end
     btn.MouseButton1Click:Connect(function()
@@ -363,10 +372,7 @@ local function playerDropdown(prompt, filter, onPick)
 end
 
 local function refreshDropdowns()
-    for _, d in ipairs(dropdowns) do
-        local list = nil
-        d.refresh()
-    end
+    for _, d in ipairs(dropdowns) do d.refresh() end
 end
 
 --// Shared state
@@ -559,11 +565,12 @@ newTab("Combat")
 local Settings = {
     Aim = false, ShowFOV = false, FOV = 150, Smooth = 0.35,
     Part = "Head", TeamCheck = false, WallCheck = false,
+    Silent = false, ShowSilentFOV = false, SilentFOV = 120, Prediction = 0.135,
     Box = false, Skeleton = false,
 }
 local hasDrawing = pcall(function() Drawing.new("Line"):Remove() end)
 
-local fovCircle
+local fovCircle, silentCircle
 if hasDrawing then
     fovCircle = Drawing.new("Circle")
     fovCircle.Thickness = 1
@@ -571,6 +578,41 @@ if hasDrawing then
     fovCircle.Filled = false
     fovCircle.Color = C.ACCENT
     fovCircle.Visible = false
+
+    silentCircle = Drawing.new("Circle")
+    silentCircle.Thickness = 1
+    silentCircle.NumSides = 64
+    silentCircle.Filled = false
+    silentCircle.Color = Color3.fromRGB(255, 90, 90)
+    silentCircle.Visible = false
+end
+
+-- Silent aim state (shared so re-executing doesn't stack hooks)
+local state = genv.__ScoobisSilent or {}
+genv.__ScoobisSilent = state
+state.Enabled = false
+state.Target = nil
+state.Prediction = Settings.Prediction
+state.Mouse = Mouse
+
+local hookOK = false
+if not state.Hooked then
+    hookOK = pcall(function()
+        local old
+        old = hookmetamethod(game, "__index", newcclosure(function(self, key)
+            if state.Enabled and state.Target and self == state.Mouse
+                and (key == "Hit" or key == "Target")
+                and not (checkcaller and checkcaller()) then
+                local t = state.Target
+                if key == "Target" then return t end
+                return t.CFrame + (t.AssemblyLinearVelocity * state.Prediction)
+            end
+            return old(self, key)
+        end))
+        state.Hooked = true
+    end)
+else
+    hookOK = true
 end
 
 section("Aimlock")
@@ -584,7 +626,24 @@ button("Target part: Head", function(b)
 end)
 slider("FOV radius", 20, 800, Settings.FOV, 5, function(v) Settings.FOV = v end)
 slider("Smoothness", 0.05, 1, Settings.Smooth, 0.05, function(v) Settings.Smooth = v end)
-note("Allies (Players tab) are never targeted.", 18)
+
+section("Silent aim")
+local silentToggle
+silentToggle = toggle("Enable silent aim", function(on)
+    if on and not hookOK then
+        silentToggle.Set(false, true)
+        return notify("Executor lacks hookmetamethod")
+    end
+    Settings.Silent = on
+    state.Enabled = on
+end)
+toggle("Show silent FOV circle", function(on) Settings.ShowSilentFOV = on end)
+slider("Silent FOV radius", 20, 800, Settings.SilentFOV, 5, function(v) Settings.SilentFOV = v end)
+slider("Prediction", 0, 0.3, Settings.Prediction, 0.005, function(v)
+    Settings.Prediction = v
+    state.Prediction = v
+end)
+note("Shots go to the closest enemy inside the circle. Uses the target part, team and wall checks above. Allies are skipped.", 42)
 
 --// TAB: VISUALS
 newTab("Visuals")
@@ -636,9 +695,9 @@ local function visible(part, char)
     return (not res) or res.Instance:IsDescendantOf(char)
 end
 
-local function getTarget()
+local function getTarget(fov)
     local mouse = UIS:GetMouseLocation()
-    local best, bestDist = nil, Settings.FOV
+    local best, bestDist = nil, fov
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LP and isEnemy(p) then
             local char = p.Character
@@ -715,15 +774,27 @@ end
 local loop = RunService.RenderStepped:Connect(function()
     local c = cam()
     if not c then return end
+    local mousePos = UIS:GetMouseLocation()
 
     if fovCircle then
         fovCircle.Visible = Settings.Aim and Settings.ShowFOV
         fovCircle.Radius = Settings.FOV
-        fovCircle.Position = UIS:GetMouseLocation()
+        fovCircle.Position = mousePos
+    end
+    if silentCircle then
+        silentCircle.Visible = Settings.Silent and Settings.ShowSilentFOV
+        silentCircle.Radius = Settings.SilentFOV
+        silentCircle.Position = mousePos
+    end
+
+    if Settings.Silent then
+        state.Target = getTarget(Settings.SilentFOV)
+    else
+        state.Target = nil
     end
 
     if Settings.Aim and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-        local t = getTarget()
+        local t = getTarget(Settings.FOV)
         if t then
             local goal = CFrame.new(c.CFrame.Position, t.Position)
             c.CFrame = c.CFrame:Lerp(goal, Settings.Smooth)
@@ -796,7 +867,10 @@ end)
 
 _G.__ExtraCleanup = function()
     loop:Disconnect()
+    state.Enabled = false
+    state.Target = nil
     if fovCircle then pcall(function() fovCircle:Remove() end) end
+    if silentCircle then pcall(function() silentCircle:Remove() end) end
     for p in pairs(esp) do removeESP(p) end
 end
 
@@ -810,4 +884,4 @@ closeBtn.MouseButton1Click:Connect(function()
 end)
 
 selectTab("Players")
-notify("Loaded - RightShift to hide")
+notify("Loaded - Insert to hide/show")
