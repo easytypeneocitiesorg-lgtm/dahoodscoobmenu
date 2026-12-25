@@ -1269,6 +1269,7 @@ do
     local akReloadT, akReloads, akPause = 0, 0, 0
     local weaponBan = {}
     local weaponMode = {}
+    local stomped = setmetatable({}, {__mode = "k"})
     local firstSeen = setmetatable({}, {__mode = "k"})
     local akWeapons = {}
     local weaponHolder
@@ -1353,7 +1354,8 @@ do
                 local ch = p.Character
                 local hum = ch and ch:FindFirstChildOfClass("Humanoid")
                 local r = ch and ch:FindFirstChild("HumanoidRootPart")
-                if hum and r and hum.Health > 0 and not protected(ch) then
+                if hum and r and hum.Health > 0 and not protected(ch)
+                    and not (stomped[ch] and os.clock() - stomped[ch] < 60) then
                     local d = (r.Position - me.Position).Magnitude
                     if not bestD or d < bestD then best, bestD = p, d end
                 end
@@ -1404,6 +1406,7 @@ do
 
         if akPhase == "stomp" and cashValue() > akCash0 then
             notify("Stomp confirmed (+$" .. tostring(cashValue() - akCash0) .. ")")
+            stomped[tch] = os.clock()
             drop(nil)
             return
         end
