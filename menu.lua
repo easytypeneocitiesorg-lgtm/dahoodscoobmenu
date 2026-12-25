@@ -730,6 +730,66 @@ end)
 slider("Anti-stomp distance", 5, 60, stompDistance, 1, function(v) stompDistance = v end)
 note("While you're KO'd, if a player who isn't KO'd gets within this distance, your character is destroyed so you respawn instead of being stomped.", 54)
 
+section("Teleports")
+local function partOf(inst)
+    if inst:IsA("BasePart") then return inst end
+    return inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChild("Head")
+        or inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function teleportNear(part)
+    local root = myRoot()
+    if not root then return false end
+    local pos = part.Position + part.CFrame.LookVector * 4 + Vector3.new(0, 2, 0)
+    root.CFrame = CFrame.new(pos)
+    return true
+end
+
+local function findDealer()
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if (inst:IsA("Model") or inst:IsA("BasePart")) and inst.Name:lower():find("dealer")
+            and not Players:GetPlayerFromCharacter(inst) then
+            local part = partOf(inst)
+            if part then return part, inst.Name end
+        end
+    end
+end
+
+local function doTpDealer()
+    local part, name = findDealer()
+    if not part then return notify("No dealer found in this server") end
+    if teleportNear(part) then notify("Teleported to " .. name) end
+end
+button("Teleport to dealer", doTpDealer)
+registerFeature("Teleport to dealer", doTpDealer)
+
+local selectedShop
+listDropdown("Select shop item",
+    function()
+        local out = {}
+        local ig = workspace:FindFirstChild("Ignored")
+        local shop = ig and ig:FindFirstChild("Shop")
+        if shop then
+            for _, c in ipairs(shop:GetChildren()) do table.insert(out, c.Name) end
+        end
+        table.sort(out)
+        return out
+    end,
+    function(name, api)
+        selectedShop = name
+        api.setText(name)
+    end)
+button("Teleport to shop item", function()
+    if not selectedShop then return notify("Select a shop item first") end
+    local ig = workspace:FindFirstChild("Ignored")
+    local shop = ig and ig:FindFirstChild("Shop")
+    local item = shop and shop:FindFirstChild(selectedShop)
+    local part = item and partOf(item)
+    if not part then return notify("Item not found") end
+    if teleportNear(part) then notify("Teleported to " .. selectedShop) end
+end)
+note("The dealer is found by name in the workspace when you click, so it only works if the game has an object named 'dealer' loaded. Shop items come from workspace.Ignored.Shop.", 66)
+
 section("Info")
 local cashLbl = note("Cash: ...", 18)
 task.spawn(function()
@@ -822,6 +882,7 @@ local Settings = {
     Aim = false, ShowFOV = false, FOV = 150, Smooth = 0.35,
     Part = "Head", TeamCheck = false, WallCheck = false, SkipDowned = true,
     Silent = false, ShowSilentFOV = false, SilentFOV = 120, Prediction = 0.135,
+    AutoPred = true, PingScale = 1, DistMs = 20,
     Box = false, Skeleton = false,
 }
 local hasDrawing = pcall(function() Drawing.new("Line"):Remove() end)
@@ -844,10 +905,11 @@ if hasDrawing then
 end
 
 -- Silent aim state (shared so re-executing doesn't stack hooks)
-local state = genv.__ScoobisSilent or {}
-genv.__ScoobisSilent = state
+local state = genv.__ScoobisSilentV2 or {}
+genv.__ScoobisSilentV2 = state
 state.Enabled = false
 state.Target = nil
+state.AimPos = nil
 state.Prediction = Settings.Prediction
 state.Mouse = Mouse
 
@@ -861,7 +923,7 @@ if not state.Hooked then
                 and not (checkcaller and checkcaller()) then
                 local t = state.Target
                 if key == "Target" then return t end
-                return t.CFrame + (t.AssemblyLinearVelocity * state.Prediction)
+                return CFrame.new(state.AimPos or t.Position)
             end
             return old(self, key)
         end))
@@ -902,6 +964,13 @@ slider("Prediction", 0, 0.3, Settings.Prediction, 0.005, function(v)
     state.Prediction = v
 end)
 note("Shots go to the closest enemy inside the circle. Uses the target part, team and wall checks above. Allies are skipped.", 42)
+
+section("Auto prediction")
+toggle("Auto prediction", function(on) Settings.AutoPred = on end).Set(true)
+slider("Ping scale", 0, 2, Settings.PingScale, 0.05, function(v) Settings.PingScale = v end)
+slider("Distance (ms per 100 studs)", 0, 100, Settings.DistMs, 1, function(v) Settings.DistMs = v end)
+local pingLbl = note("Ping: ...", 18)
+note("Predicts where the target will be: lead time = your ping x ping scale + extra time for distance, applied to the target's measured velocity. Used by both aimlock and silent aim. The Prediction slider above is only used when this is off.", 80)
 
 --// TAB: VISUALS
 newTab("Visuals")
@@ -1228,6 +1297,72 @@ local function visible(part, char)
     return (not res) or res.Instance:IsDescendantOf(char)
 end
 
+--// Auto prediction
+local Stats = game:GetService("Stats")
+local pingMs, lastPing = 50, 0
+local velData = {}
+
+local function updatePing()
+    if os.clock() - lastPing < 0.5 then return end
+    lastPing = os.clock()
+    pcall(function() pingMs = Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+    pingLbl.Text = string.format("Ping: %d ms", pingMs)
+end
+
+local function trackVelocity()
+    updatePing()
+    local now = os.clock()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local r = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+            if r then
+                local d = velData[p]
+                if d and d.root == r then
+                    local dt = now - d.t
+                    if dt > 0 then
+                        local raw = (r.Position - d.pos) / dt
+                        if raw.Magnitude > 120 then
+                            d.vel = Vector3.zero
+                        else
+                            d.vel = d.vel:Lerp(raw, 1 - math.exp(-dt * 25))
+                        end
+                        d.pos, d.t = r.Position, now
+                    end
+                else
+                    velData[p] = {root = r, pos = r.Position, t = now, vel = Vector3.zero}
+                end
+            else
+                velData[p] = nil
+            end
+        end
+    end
+end
+local velConn = RunService.Heartbeat:Connect(trackVelocity)
+Players.PlayerRemoving:Connect(function(p) velData[p] = nil end)
+
+local function predictedPos(part)
+    local pos = part.Position
+    local char = part.Parent
+    local plr = char and Players:GetPlayerFromCharacter(char)
+    local d = plr and velData[plr]
+    if not d then return pos end
+
+    local vel = d.vel
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local airborne = hum and hum.FloorMaterial == Enum.Material.Air
+    if not airborne then vel = Vector3.new(vel.X, 0, vel.Z) end
+
+    local dist = (pos - cam().CFrame.Position).Magnitude
+    local t = (pingMs / 1000) * Settings.PingScale + (Settings.DistMs / 1000) * (dist / 100)
+    t = math.clamp(t, 0, 0.5)
+
+    local out = pos + vel * t
+    if airborne then
+        out = out - Vector3.new(0, 0.5 * workspace.Gravity * t * t, 0)
+    end
+    return out
+end
+
 local function isDowned(char)
     local be = char:FindFirstChild("BodyEffects")
     local ko = be and be:FindFirstChild("K.O")
@@ -1328,7 +1463,8 @@ RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 1, func
     end
     local t = getTarget(Settings.FOV)
     if t then
-        local goal = CFrame.new(c.CFrame.Position, t.Position)
+        local aimAt = Settings.AutoPred and predictedPos(t) or t.Position
+        local goal = CFrame.new(c.CFrame.Position, aimAt)
         c.CFrame = c.CFrame:Lerp(goal, Settings.Smooth)
     end
 end)
@@ -1351,7 +1487,15 @@ local loop = RunService.RenderStepped:Connect(function()
     end
 
     if Settings.Silent then
-        state.Target = getTarget(Settings.SilentFOV)
+        local t = getTarget(Settings.SilentFOV)
+        state.Target = t
+        if t then
+            if Settings.AutoPred then
+                state.AimPos = predictedPos(t)
+            else
+                state.AimPos = t.Position + t.AssemblyLinearVelocity * Settings.Prediction
+            end
+        end
     else
         state.Target = nil
     end
@@ -1422,6 +1566,7 @@ end)
 
 _G.__ExtraCleanup = function()
     loop:Disconnect()
+    if velConn then velConn:Disconnect() end
     pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
     state.Enabled = false
     state.Target = nil
