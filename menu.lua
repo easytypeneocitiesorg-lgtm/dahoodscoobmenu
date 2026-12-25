@@ -921,7 +921,7 @@ toggle("Auto collect cash drops", function(on)
         task.spawn(function()
             while cashOn do
                 local drop, root, ch = dropFolder(), myRoot(), LP.Character
-                if canClick and drop and root and ch and not isKO(ch) then
+                if canClick and drop and root and ch and not isKO(ch) and not _G.__DroppingCash then
                     for _, d in ipairs(drop:GetChildren()) do
                         if not cashOn then break end
                         if d.Name == "MoneyDrop" and d:IsA("BasePart") and d.Position.Y > -50 then
@@ -1893,6 +1893,55 @@ do
     note("Waits high above the map. When a KO'd player appears who hasn't been stomped (alive, BodyEffects.Dead not set, not being carried, not an ally, not already stomped by you), it flies onto their ragdoll by setting your velocity each frame (no CFrame teleporting) and fires Stomp every frame until your cash rises. Then it goes straight to the next unstomped KO'd player, or back up to the waiting spot. Pauses while Auto kill, shop trips or Anti-death are active. Turning it off returns you to where you started.", 150)
 end
 
+section("Cash dropper")
+do
+    local on = false
+    local amount, delay, burst = 10000, 0, 1
+    local dropped, startT = 0, 0
+    local readout = note("Dropped: $0", 30)
+
+    local function stop()
+        on = false
+        _G.__DroppingCash = false
+    end
+    _G.__CashDropStop = stop
+
+    toggle("Drop all cash", function(state)
+        stop()
+        if not state then return end
+        on = true
+        _G.__DroppingCash = true
+        dropped, startT = 0, os.clock()
+        task.spawn(function()
+            local last = cashValue()
+            while on do
+                local ev = mainEvent()
+                local cash = cashValue()
+                if cash < last then dropped += last - cash end
+                last = cash
+                local elapsed = math.max(os.clock() - startT, 0.001)
+                readout.Text = string.format("Dropped $%d in %.1fs (about $%d/s). Cash left: $%d",
+                    dropped, elapsed, dropped / elapsed, cash)
+                if not ev or cash < 100 then
+                    notify("Cash dropper: done")
+                    stop()
+                    break
+                end
+                for _ = 1, burst do
+                    local amt = math.min(amount, cash)
+                    if amt < 100 then break end
+                    pcall(function() ev:FireServer("DropMoney", tostring(amt)) end)
+                end
+                task.wait(delay)
+            end
+        end)
+    end)
+    slider("Drop amount", 100, 15000, amount, 100, function(v) amount = v end)
+    slider("Delay between drops (s)", 0, 3, delay, 0.05, function(v) delay = v end)
+    slider("Drops per tick", 1, 10, burst, 1, function(v) burst = v end)
+    note("Fires the DropMoney remote repeatedly. Public Da Hood scripts wait about 2.5 s between drops, which looks like a server limit, so I can't promise a shorter delay works: the counter above shows how much cash actually left your wallet. Anyone can pick up what you drop, and Auto collect cash pauses while this runs.", 90)
+end
+
 section("Info")
 local cashLbl = note("Cash: ...", 18)
 task.spawn(function()
@@ -2812,6 +2861,7 @@ unloadMenu = function()
     ammoBuyOn = false
     if _G.__AutoKillStop then _G.__AutoKillStop() end
     if _G.__StompHunterStop then _G.__StompHunterStop() end
+    if _G.__CashDropStop then _G.__CashDropStop() end
     if adConn then adConn:Disconnect() end
     adReturn(true)
     if noSlowConn then noSlowConn:Disconnect() end
