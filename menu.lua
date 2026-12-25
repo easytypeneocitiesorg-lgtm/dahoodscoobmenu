@@ -1129,6 +1129,76 @@ slider("Ammo threshold", 0, 300, ammoThreshold, 5, function(v) ammoThreshold = v
 slider("Ammo buy clicks", 1, 10, ammoClicks, 1, function(v) ammoClicks = v end)
 note("Auto buy guns: if a tracked gun's tool isn't in your inventory, it teleports to that gun's shop pad, clicks it, and returns you. Auto buy ammo: if any gun's Ammo value is below the threshold, it goes to that gun's ammo pad, clicks it the set number of times, and returns you. Each gun has a cooldown so it can't loop forever.", 120)
 
+section("Survival")
+local adConn, adAway, adChar, adHome, adSafe, adPlat = nil, false, nil, nil, nil, nil
+local adThreshold, adHeight = 35, 1500
+
+local function adReturn(goHome)
+    if adPlat then adPlat:Destroy() adPlat = nil end
+    local wasAway = adAway
+    adAway = false
+    if wasAway and goHome and adHome and adChar and adChar.Parent and LP.Character == adChar then
+        adChar:PivotTo(adHome)
+        local r = adChar:FindFirstChild("HumanoidRootPart")
+        if r then r.AssemblyLinearVelocity = Vector3.zero end
+    end
+end
+
+toggle("Anti-death", function(on)
+    if adConn then adConn:Disconnect() adConn = nil end
+    adReturn(true)
+    if not on then return end
+    adConn = RunService.Heartbeat:Connect(function()
+        local ch, hum, root = LP.Character, myHum(), myRoot()
+        if not ch or not hum or not root then
+            adAway = false
+            if adPlat then adPlat:Destroy() adPlat = nil end
+            return
+        end
+        if adAway and adChar ~= ch then
+            adReturn(false)
+            return
+        end
+        if hum.Health <= 0 then return end
+
+        local pct = hum.Health / math.max(hum.MaxHealth, 1) * 100
+        if not adAway then
+            if pct < adThreshold then
+                adChar = ch
+                adHome = ch:GetPivot()
+                local base = adHome.Position
+                adSafe = CFrame.new(base.X, base.Y + adHeight, base.Z)
+                adPlat = Instance.new("Part")
+                adPlat.Name = "ScoobisSafePlatform"
+                adPlat.Anchored = true
+                adPlat.CanCollide = true
+                adPlat.Transparency = 0.6
+                adPlat.Size = Vector3.new(80, 2, 80)
+                adPlat.CFrame = CFrame.new(adSafe.Position - Vector3.new(0, 3.5, 0))
+                adPlat.Parent = workspace
+                ch:PivotTo(adSafe)
+                root.AssemblyLinearVelocity = Vector3.zero
+                adAway = true
+                notify("Anti-death: moved away", "on")
+            end
+        else
+            if pct > adThreshold then
+                adReturn(true)
+                notify("Anti-death: back", "off")
+            else
+                local off = root.Position - adSafe.Position
+                if off.Y < -6 or Vector3.new(off.X, 0, off.Z).Magnitude > 30 then
+                    ch:PivotTo(adSafe)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                end
+            end
+        end
+    end)
+end)
+slider("Anti-death health %", 5, 90, adThreshold, 1, function(v) adThreshold = v end)
+slider("Anti-death height (studs)", 200, 5000, adHeight, 100, function(v) adHeight = v end)
+note("When your health drops below the set percentage, you're teleported straight up above the map onto a platform only you can see, and held there until your health is back above it. Then you return to where you were.", 80)
+
 section("Info")
 local cashLbl = note("Cash: ...", 18)
 task.spawn(function()
@@ -1935,6 +2005,8 @@ unloadMenu = function()
     cashOn = false
     gunBuyOn = false
     ammoBuyOn = false
+    if adConn then adConn:Disconnect() end
+    adReturn(true)
     if noSlowConn then noSlowConn:Disconnect() end
     if antiGrabConn then antiGrabConn:Disconnect() end
     if antiStompConn then antiStompConn:Disconnect() end
