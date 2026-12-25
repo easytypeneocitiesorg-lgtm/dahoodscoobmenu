@@ -1268,6 +1268,8 @@ do
     local akTool, akAmmo, akAmmoT = nil, 0, 0
     local akHold = {}
     local akSeatHum
+    local akMaxSpeed, akKOFirst = 45, true
+    local speeds = setmetatable({}, {__mode = "k"})
     local akVel, akLastPos, akLastT, akAim = Vector3.zero, nil, 0, nil
     local akReloadT, akReloads, akPause = 0, 0, 0
     local weaponBan = {}
@@ -1356,10 +1358,34 @@ do
         return out
     end
 
+    local function updateSpeeds()
+        local now = os.clock()
+        for _, p in ipairs(Players:GetPlayers()) do
+            local r = p ~= LP and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+            if r then
+                local s = speeds[p.Character]
+                if s then
+                    local dt = now - s.t
+                    if dt > 0 then
+                        s.v = s.v * 0.6 + ((r.Position - s.pos).Magnitude / dt) * 0.4
+                    end
+                    s.pos, s.t = r.Position, now
+                else
+                    speeds[p.Character] = {pos = r.Position, t = now, v = 0}
+                end
+            end
+        end
+    end
+
+    local function tooFast(ch)
+        local s = speeds[ch]
+        return s ~= nil and s.v > akMaxSpeed
+    end
+
     local function pickTarget()
         local me = myRoot()
         if not me then return nil end
-        local best, bestD
+        local best, bestD, bestKO, bestKOD
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LP and not allies[p.UserId] and (blacklist[p.UserId] or 0) < os.clock() then
                 local ch = p.Character
@@ -1367,11 +1393,16 @@ do
                 local r = ch and ch:FindFirstChild("HumanoidRootPart")
                 if hum and r and hum.Health > 0 and not protected(ch)
                     and not (stomped[ch] and os.clock() - stomped[ch] < 60) then
-                    local d = (r.Position - me.Position).Magnitude
-                    if not bestD or d < bestD then best, bestD = p, d end
+                    local ko = isKO(ch)
+                    if ko or not tooFast(ch) then
+                        local d = (r.Position - me.Position).Magnitude
+                        if not bestD or d < bestD then best, bestD = p, d end
+                        if ko and (not bestKOD or d < bestKOD) then bestKO, bestKOD = p, d end
+                    end
                 end
             end
         end
+        if akKOFirst and bestKO then return bestKO end
         return best
     end
 
@@ -1397,9 +1428,23 @@ do
                 end
             end
         end
+        updateSpeeds()
         if not (ch and me and hum) or hum.Health <= 0 or shopBusy or adAway or isKO(ch) then
             release()
             return
+        end
+
+        if not ch:FindFirstChildOfClass("Tool") and os.clock() > akPause then
+            local bp = LP:FindFirstChild("Backpack")
+            if bp then
+                for _, t in ipairs(bp:GetChildren()) do
+                    if allowed(t) then
+                        pcall(function() hum:EquipTool(t) end)
+                        akPause = os.clock() + 0.3
+                        break
+                    end
+                end
+            end
         end
 
         if not akTarget then
@@ -1424,6 +1469,12 @@ do
 
         if akPhase == "shoot" and protected(tch) then
             notify("Auto kill: target has spawn protection, skipping")
+            drop(nil)
+            return
+        end
+
+        if akPhase == "shoot" and tooFast(tch) then
+            notify("Auto kill: target moving too fast, skipping")
             drop(nil)
             return
         end
@@ -1556,7 +1607,7 @@ do
             local part = parts[(math.floor((os.clock() - akSince) / 1) % #parts) + 1] or troot
             me.CFrame = CFrame.new(part.Position + Vector3.new(0, 3, 0))
             me.AssemblyLinearVelocity = Vector3.zero
-            if os.clock() - lastStomp > 0.05 then
+            if os.clock() - lastStomp > 0.02 then
                 lastStomp = os.clock()
                 local ev = mainEvent()
                 if ev then pcall(function() ev:FireServer("Stomp") end) end
@@ -1593,6 +1644,8 @@ do
     slider("Auto kill teleport radius", 3, 20, akRadius, 1, function(v) akRadius = v end)
     slider("Auto kill teleport delay (s)", 0, 0.5, akTpDelay, 0.01, function(v) akTpDelay = v end)
     slider("Auto kill skip after (s)", 5, 30, akSkip, 1, function(v) akSkip = v end)
+    slider("Auto kill max target speed", 20, 300, akMaxSpeed, 5, function(v) akMaxSpeed = v end)
+    toggle("Stomp KO'd players first", function(on) akKOFirst = on end).Set(true)
 
     local function weaponList(addLabel, list, emptyText, notifyText)
         local holder
@@ -1667,7 +1720,7 @@ do
     local refreshHold = weaponList("Add hold-fire (automatic) weapon", akHold, "None set (anything named LMG is always held)", "Holding fire for ")
     _G.__AutoKillRefresh = function() refreshAllowed() refreshHold() end
 
-    note("Works best in first person. Picks the closest living, non-ally player without spawn protection. Standing targets are shot while you teleport randomly around them; KO'd targets get stomped right away. The aim point leads moving targets using their measured speed plus your ping, and against fast movers (macro users) it stays within 4 studs so shots land. Automatic guns on the hold-fire list (and anything named LMG) are held down; if a gun's ammo stops dropping it re-presses the trigger. It never unequips your weapon.", 160)
+    note("Works best in first person. Skips standing players moving faster than the max speed setting until they slow down. With 'Stomp KO'd players first' on, any KO'd, un-stomped player is picked before standing ones (the fastest cash). Your allowed weapon is equipped while idle so the next shot is instant, stomps fire every 0.02 s, and the next target is picked the same frame your cash goes up. Standing targets are shot while you teleport around them with a speed-led aim; automatic guns on the hold-fire list (and anything named LMG) are held down. It never unequips your weapon for missing shots.", 170)
 end
 
 section("Info")
