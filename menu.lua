@@ -1627,6 +1627,7 @@ do
         drop(nil)
     end
     _G.__AutoKillStop = stop
+    _G.__AutoKillIsOn = function() return akOn end
 
     toggle("Auto kill", function(on)
         stop()
@@ -1721,6 +1722,175 @@ do
     _G.__AutoKillRefresh = function() refreshAllowed() refreshHold() end
 
     note("Works best in first person. Skips standing players moving faster than the max speed setting until they slow down. With 'Stomp KO'd players first' on, any KO'd, un-stomped player is picked before standing ones (the fastest cash). Your allowed weapon is equipped while idle so the next shot is instant, stomps fire every 0.02 s, and the next target is picked the same frame your cash goes up. Standing targets are shot while you teleport around them with a speed-led aim; automatic guns on the hold-fire list (and anything named LMG) are held down. It never unequips your weapon for missing shots.", 170)
+end
+
+section("Stomp hunter")
+do
+    local on = false
+    local speed, idleH, skipT = 6000, 2000, 6
+    local conn, nocConn
+    local home, idlePos
+    local target, tchar, since, cash0, settleUntil = nil, nil, 0, 0, 0
+    local blacklist = {}
+    local doneStomp = setmetatable({}, {__mode = "k"})
+    local hum0
+
+    local function flag(ch, name)
+        local be = ch:FindFirstChild("BodyEffects")
+        local v = be and be:FindFirstChild(name)
+        return v ~= nil and v.Value == true
+    end
+
+    local function stompable(ch)
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        return hum ~= nil and hum.Health > 0
+            and isKO(ch) and not flag(ch, "Dead")
+            and not ch:FindFirstChild("GRABBING_CONSTRAINT")
+    end
+
+    local function pick(from)
+        local best, bestD
+        local now = os.clock()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and not allies[p.UserId] and (blacklist[p.UserId] or 0) < now then
+                local ch = p.Character
+                local r = ch and ch:FindFirstChild("HumanoidRootPart")
+                if r and stompable(ch) and not (doneStomp[ch] and now - doneStomp[ch] < 90) then
+                    local d = (r.Position - from).Magnitude
+                    if not bestD or d < bestD then best, bestD = p, d end
+                end
+            end
+        end
+        return best
+    end
+
+    local function flyTo(root, pos, dt)
+        local delta = pos - root.Position
+        if delta.Magnitude < 0.05 then
+            root.AssemblyLinearVelocity = Vector3.zero
+        else
+            local v = delta / math.max(dt, 1 / 240)
+            if v.Magnitude > speed then v = v.Unit * speed end
+            root.AssemblyLinearVelocity = v
+        end
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+
+    local function bodyParts(ch)
+        local out = {}
+        for _, n in ipairs({"UpperTorso", "LowerTorso", "Torso", "Head", "HumanoidRootPart"}) do
+            local part = ch:FindFirstChild(n)
+            if part and part:IsA("BasePart") then table.insert(out, part) end
+        end
+        return out
+    end
+
+    local function step(dt)
+        if not on then return end
+        local ch, root, hum = LP.Character, myRoot(), myHum()
+        if not (ch and root and hum) or hum.Health <= 0 then
+            target = nil
+            return
+        end
+        if hum0 ~= hum then
+            if hum0 and hum0.Parent then pcall(function() hum0.PlatformStand = false end) end
+            hum0 = hum
+            home = root.Position
+            idlePos = home + Vector3.new(0, idleH, 0)
+        end
+        if shopBusy or adAway or isKO(ch) or (_G.__AutoKillIsOn and _G.__AutoKillIsOn()) then
+            hum.PlatformStand = false
+            return
+        end
+        hum.PlatformStand = true
+        local now = os.clock()
+
+        if now < settleUntil then
+            cash0 = cashValue()
+            root.AssemblyLinearVelocity = Vector3.zero
+            return
+        end
+
+        if target then
+            local tc = target.Character
+            if tc ~= tchar or not tc or not stompable(tc) then
+                if tc == tchar and tc and (flag(tc, "Dead") or (tc:FindFirstChildOfClass("Humanoid") and tc:FindFirstChildOfClass("Humanoid").Health <= 0)) then
+                    doneStomp[tc] = now
+                    settleUntil = now + 0.25
+                end
+                target = nil
+            elseif cashValue() > cash0 then
+                notify("Stomp confirmed (+$" .. tostring(cashValue() - cash0) .. ")")
+                doneStomp[tc] = now
+                target = nil
+            elseif now - since > skipT then
+                notify("Stomp hunter: no cash gain, skipping")
+                blacklist[target.UserId] = now + 10
+                target = nil
+            end
+        end
+        if now < settleUntil then return end
+
+        if not target then
+            target = pick(root.Position)
+            if target then
+                tchar, since, cash0 = target.Character, now, cashValue()
+            end
+        end
+
+        if target then
+            local parts = bodyParts(tchar)
+            local part = parts[(math.floor((now - since) / 0.5) % #parts) + 1]
+            if part then
+                flyTo(root, part.Position + Vector3.new(0, 3, 0), dt)
+            end
+            local ev = mainEvent()
+            if ev then pcall(function() ev:FireServer("Stomp") end) end
+        else
+            flyTo(root, idlePos, dt)
+        end
+    end
+
+    local function stop()
+        on = false
+        if conn then conn:Disconnect() conn = nil end
+        if nocConn then nocConn:Disconnect() nocConn = nil end
+        target = nil
+        local root, hum = myRoot(), myHum()
+        if hum then pcall(function() hum.PlatformStand = false end) end
+        if hum0 and hum0.Parent then pcall(function() hum0.PlatformStand = false end) end
+        hum0 = nil
+        if root then
+            root.AssemblyLinearVelocity = Vector3.zero
+            if home and (root.Position - home).Magnitude > 50 then
+                root.CFrame = CFrame.new(home)
+            end
+        end
+        home = nil
+    end
+    _G.__StompHunterStop = stop
+
+    toggle("Stomp hunter", function(state)
+        stop()
+        if not state then return end
+        on = true
+        blacklist = {}
+        conn = RunService.Heartbeat:Connect(step)
+        nocConn = RunService.Stepped:Connect(function()
+            local ch = LP.Character
+            if not ch then return end
+            for _, part in ipairs(ch:GetDescendants()) do
+                if part:IsA("BasePart") then part.CanCollide = false end
+            end
+        end)
+    end)
+    slider("Hunter speed (studs/s)", 500, 20000, speed, 100, function(v) speed = v end)
+    slider("Hunter idle height", 500, 5000, idleH, 100, function(v)
+        idleH = v
+        if home then idlePos = home + Vector3.new(0, idleH, 0) end
+    end)
+    slider("Hunter skip after (s)", 3, 15, skipT, 1, function(v) skipT = v end)
+    note("Waits high above the map. When a KO'd player appears who hasn't been stomped (alive, BodyEffects.Dead not set, not being carried, not an ally, not already stomped by you), it flies onto their ragdoll by setting your velocity each frame (no CFrame teleporting) and fires Stomp every frame until your cash rises. Then it goes straight to the next unstomped KO'd player, or back up to the waiting spot. Pauses while Auto kill, shop trips or Anti-death are active. Turning it off returns you to where you started.", 150)
 end
 
 section("Info")
@@ -2641,6 +2811,7 @@ unloadMenu = function()
     gunBuyOn = false
     ammoBuyOn = false
     if _G.__AutoKillStop then _G.__AutoKillStop() end
+    if _G.__StompHunterStop then _G.__StompHunterStop() end
     if adConn then adConn:Disconnect() end
     adReturn(true)
     if noSlowConn then noSlowConn:Disconnect() end
