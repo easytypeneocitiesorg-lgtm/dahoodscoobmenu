@@ -1265,10 +1265,12 @@ do
     local akOn = false
     local akRadius, akTpDelay, akSkip = 8, 0.03, 10
     local akTarget, akChar, akPhase, akSince, akCash0
-    local akTool, akAmmo, akAmmoT, akFails = nil, 0, 0, 0
+    local akTool, akAmmo, akAmmoT = nil, 0, 0
+    local akHold = {}
+    local akSeatHum
+    local akVel, akLastPos, akLastT, akAim = Vector3.zero, nil, 0, nil
     local akReloadT, akReloads, akPause = 0, 0, 0
     local weaponBan = {}
-    local weaponMode = {}
     local stomped = setmetatable({}, {__mode = "k"})
     local firstSeen = setmetatable({}, {__mode = "k"})
     local akWeapons = {}
@@ -1279,6 +1281,7 @@ do
     local conn
     local STEP = "ScoobisAutoKill"
     _G.__AutoKillWeapons = akWeapons
+    _G.__AutoKillHold = akHold
 
     local function silent() return genv.__ScoobisSilentV2 end
 
@@ -1293,9 +1296,8 @@ do
     end
 
     local function modeOf(tool)
-        local m = weaponMode[tool.Name]
-        if m then return m end
-        return tool.Name:lower():find("lmg", 1, true) and "hold" or "pulse"
+        if table.find(akHold, tool.Name) or tool.Name:lower():find("lmg", 1, true) then return "hold" end
+        return "pulse"
     end
 
     local function fire(tool)
@@ -1318,11 +1320,20 @@ do
         end)
     end
 
-    local function allowed(t)
+    local function repress(tool)
+        pcall(function() tool:Deactivate() end)
+        heldTool = tool
+        pcall(function() tool:Activate() end)
+    end
+
+    local function listed(t)
         if not t:IsA("Tool") then return false end
-        if weaponBan[t.Name] and weaponBan[t.Name] > os.clock() then return false end
         if #akWeapons == 0 then return t:FindFirstChild("Ammo") ~= nil end
         return table.find(akWeapons, t.Name) ~= nil
+    end
+
+    local function allowed(t)
+        return listed(t) and not (weaponBan[t.Name] and weaponBan[t.Name] > os.clock())
     end
 
     local function protected(ch)
@@ -1367,12 +1378,25 @@ do
     local function drop(blockSeconds)
         if akTarget and blockSeconds then blacklist[akTarget.UserId] = os.clock() + blockSeconds end
         akTarget, akChar, akPhase = nil, nil, nil
+        akLastPos, akVel, akAim = nil, Vector3.zero, nil
         release()
     end
 
     local function step()
         if not akOn then return end
         local ch, me, hum = LP.Character, myRoot(), myHum()
+        if hum then
+            if akSeatHum ~= hum then
+                akSeatHum = hum
+                pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false) end)
+            end
+            if hum.Sit or hum.SeatPart then
+                hum.Sit = false
+                if hum.SeatPart then
+                    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+                end
+            end
+        end
         if not (ch and me and hum) or hum.Health <= 0 or shopBusy or adAway or isKO(ch) then
             release()
             return
@@ -1426,11 +1450,41 @@ do
                 return
             end
             local head = tch:FindFirstChild("Head") or troot
+            local now = os.clock()
+
+            local hp = head.Position
+            if akLastPos then
+                local dt = now - akLastT
+                if dt > 0 then
+                    local v = (hp - akLastPos) / dt
+                    if v.Magnitude > 300 then v = v.Unit * 300 end
+                    akVel = akVel:Lerp(v, 0.5)
+                end
+            end
+            akLastPos, akLastT = hp, now
+            local lead = math.min(LP:GetNetworkPing(), 0.4) + 0.03
+            local offset = akVel * lead
+            if offset.Magnitude > 30 then offset = offset.Unit * 30 end
+            local aimPos = hp + offset
+            akAim = aimPos
+            local speed = akVel.Magnitude
 
             local tool = ch:FindFirstChildOfClass("Tool")
-            if tool and not allowed(tool) then
+            if tool and not listed(tool) then
                 pcall(function() hum:UnequipTools() end)
                 tool = nil
+            elseif tool and not allowed(tool) then
+                local bp = LP:FindFirstChild("Backpack")
+                if bp then
+                    for _, t in ipairs(bp:GetChildren()) do
+                        if allowed(t) then
+                            release()
+                            pcall(function() hum:EquipTool(t) end)
+                            akPause = now + 0.3
+                            return
+                        end
+                    end
+                end
             end
             if not tool then
                 local bp = LP:FindFirstChild("Backpack")
@@ -1438,7 +1492,7 @@ do
                     for _, t in ipairs(bp:GetChildren()) do
                         if allowed(t) then
                             pcall(function() hum:EquipTool(t) end)
-                            akPause = os.clock() + 0.3
+                            akPause = now + 0.3
                             break
                         end
                     end
@@ -1446,26 +1500,26 @@ do
                 return
             end
 
-            if os.clock() - lastTp >= akTpDelay then
-                lastTp = os.clock()
+            if now - lastTp >= akTpDelay then
+                lastTp = now
+                local radius = (speed > 25) and math.min(akRadius, 4) or akRadius
                 local ang = math.random() * math.pi * 2
-                local rad = akRadius * (0.4 + 0.6 * math.random())
+                local rad = radius * (0.4 + 0.6 * math.random())
                 local h = math.random() * 7 - 2
-                local pos = head.Position + Vector3.new(math.cos(ang) * rad, h, math.sin(ang) * rad)
-                me.CFrame = CFrame.new(pos, head.Position)
+                local pos = aimPos + Vector3.new(math.cos(ang) * rad, h, math.sin(ang) * rad)
+                me.CFrame = CFrame.new(pos, aimPos)
                 me.AssemblyLinearVelocity = Vector3.zero
             end
             local st = silent()
-            if st then st.Force = {Part = head, Pos = head.Position} end
+            if st then st.Force = {Part = head, Pos = aimPos} end
 
-            local now = os.clock()
             if now < akPause then return end
             local ammo = tool:FindFirstChild("Ammo")
             if ammo then
                 if tool ~= akTool then
-                    akTool, akAmmo, akAmmoT, akFails = tool, ammo.Value, now, 0
+                    akTool, akAmmo, akAmmoT = tool, ammo.Value, now
                 elseif ammo.Value ~= akAmmo then
-                    akAmmo, akAmmoT, akFails = ammo.Value, now, 0
+                    akAmmo, akAmmoT = ammo.Value, now
                 end
                 if ammo.Value <= 0 then
                     release()
@@ -1478,24 +1532,14 @@ do
                             akReloads = 0
                             weaponBan[tool.Name] = now + 30
                             notify(tool.Name .. " is out of ammo")
-                            pcall(function() hum:UnequipTools() end)
                         end
                     end
                     return
                 end
                 akReloads = 0
-                if now - akAmmoT > 1.2 then
-                    akFails += 1
+                if now - akAmmoT > 0.7 then
                     akAmmoT = now
-                    weaponMode[tool.Name] = (modeOf(tool) == "hold") and "pulse" or "hold"
-                    release()
-                    pcall(function() hum:UnequipTools() end)
-                    akPause = now + 0.4
-                    if akFails >= 3 then
-                        akFails = 0
-                        weaponBan[tool.Name] = now + 20
-                        notify("Shots not registering with " .. tool.Name .. ", switching")
-                    end
+                    repress(tool)
                     return
                 end
             end
@@ -1524,6 +1568,11 @@ do
         akOn = false
         if conn then conn:Disconnect() conn = nil end
         pcall(function() RunService:UnbindFromRenderStep(STEP) end)
+        if akSeatHum then
+            local h = akSeatHum
+            akSeatHum = nil
+            pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Seated, true) end)
+        end
         drop(nil)
     end
     _G.__AutoKillStop = stop
@@ -1538,82 +1587,87 @@ do
         RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 2, function()
             if not (akOn and akTarget and akPhase == "shoot") then return end
             local c = workspace.CurrentCamera
-            local tch = akTarget.Character
-            local head = tch and tch:FindFirstChild("Head")
-            if c and head then c.CFrame = CFrame.new(c.CFrame.Position, head.Position) end
+            if c and akAim then c.CFrame = CFrame.new(c.CFrame.Position, akAim) end
         end)
     end)
     slider("Auto kill teleport radius", 3, 20, akRadius, 1, function(v) akRadius = v end)
     slider("Auto kill teleport delay (s)", 0, 0.5, akTpDelay, 0.01, function(v) akTpDelay = v end)
     slider("Auto kill skip after (s)", 5, 30, akSkip, 1, function(v) akSkip = v end)
 
-    local function refreshWeaponRows()
-        for _, c in ipairs(weaponHolder:GetChildren()) do
-            if c:IsA("Frame") then c:Destroy() end
+    local function weaponList(addLabel, list, emptyText, notifyText)
+        local holder
+        local function refresh()
+            for _, c in ipairs(holder:GetChildren()) do
+                if c:IsA("Frame") then c:Destroy() end
+            end
+            if #list == 0 then
+                local e = new("Frame", {Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1}, holder)
+                new("TextLabel", {
+                    Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = emptyText,
+                    TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                }, e)
+                return
+            end
+            for _, g in ipairs(list) do
+                local row = new("Frame", {Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.PANEL, BorderSizePixel = 0}, holder)
+                round(row, 5)
+                new("TextLabel", {
+                    Size = UDim2.new(1,-40,1,0), Position = UDim2.fromOffset(8,0), BackgroundTransparency = 1,
+                    Text = g, TextColor3 = C.TEXT, Font = Enum.Font.Gotham, TextSize = 11,
+                    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                }, row)
+                local x = new("TextButton", {
+                    Size = UDim2.fromOffset(22,18), Position = UDim2.new(1,-28,0.5,-9), BackgroundColor3 = C.OFF,
+                    Text = "x", TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false,
+                }, row)
+                round(x, 4)
+                x.MouseButton1Click:Connect(function()
+                    local idx = table.find(list, g)
+                    if idx then table.remove(list, idx) end
+                    refresh()
+                end)
+            end
         end
-        if #akWeapons == 0 then
-            local e = new("Frame", {Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1}, weaponHolder)
-            new("TextLabel", {
-                Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "No weapons set (uses any gun with Ammo)",
-                TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-            }, e)
-            return
-        end
-        for _, g in ipairs(akWeapons) do
-            local row = new("Frame", {Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.PANEL, BorderSizePixel = 0}, weaponHolder)
-            round(row, 5)
-            new("TextLabel", {
-                Size = UDim2.new(1,-40,1,0), Position = UDim2.fromOffset(8,0), BackgroundTransparency = 1,
-                Text = g, TextColor3 = C.TEXT, Font = Enum.Font.Gotham, TextSize = 11,
-                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-            }, row)
-            local x = new("TextButton", {
-                Size = UDim2.fromOffset(22,18), Position = UDim2.new(1,-28,0.5,-9), BackgroundColor3 = C.OFF,
-                Text = "x", TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false,
-            }, row)
-            round(x, 4)
-            x.MouseButton1Click:Connect(function()
-                local idx = table.find(akWeapons, g)
-                if idx then table.remove(akWeapons, idx) end
-                refreshWeaponRows()
-            end)
-        end
-    end
-    _G.__AutoKillRefresh = function() if weaponHolder then refreshWeaponRows() end end
 
-    listDropdown("Add allowed weapon",
-        function()
-            local seen, out = {}, {}
-            local function scan(container)
-                if not container then return end
-                for _, t in ipairs(container:GetChildren()) do
-                    if t:IsA("Tool") and not seen[t.Name] then
-                        seen[t.Name] = true
-                        table.insert(out, t.Name)
+        listDropdown(addLabel,
+            function()
+                local seen, out = {}, {}
+                local function scan(container)
+                    if not container then return end
+                    for _, t in ipairs(container:GetChildren()) do
+                        if t:IsA("Tool") and not seen[t.Name] then
+                            seen[t.Name] = true
+                            table.insert(out, t.Name)
+                        end
                     end
                 end
-            end
-            scan(LP:FindFirstChild("Backpack"))
-            scan(LP.Character)
-            table.sort(out)
-            return out
-        end,
-        function(name, api)
-            api.setText("Add allowed weapon")
-            if not table.find(akWeapons, name) then
-                table.insert(akWeapons, name)
-                refreshWeaponRows()
-                notify("Auto kill may use " .. name)
-            end
-        end)
-    weaponHolder = new("Frame", {
-        Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-        LayoutOrder = nextOrder(),
-    }, content)
-    new("UIListLayout", {Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder}, weaponHolder)
-    refreshWeaponRows()
+                scan(LP:FindFirstChild("Backpack"))
+                scan(LP.Character)
+                table.sort(out)
+                return out
+            end,
+            function(name, api)
+                api.setText(addLabel)
+                if not table.find(list, name) then
+                    table.insert(list, name)
+                    refresh()
+                    notify(notifyText .. name)
+                end
+            end)
+        holder = new("Frame", {
+            Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+            LayoutOrder = nextOrder(),
+        }, content)
+        new("UIListLayout", {Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder}, holder)
+        refresh()
+        return refresh
+    end
 
-    note("Works best in first person. Picks the closest living, non-ally player without spawn protection. If they're standing it teleports randomly around them and shoots with an allowed weapon (any gun with an Ammo value if none are chosen); if they're already KO'd it goes straight to their ragdoll and stomps. Automatic weapons like the LMG are held down, other guns are tapped, and it switches style by itself if a gun's ammo stops dropping. It moves to the next player as soon as your cash goes up.", 140)
+    local refreshAllowed = weaponList("Add allowed weapon", akWeapons, "No weapons set (uses any gun with Ammo)", "Auto kill may use ")
+    local refreshHold = weaponList("Add hold-fire (automatic) weapon", akHold, "None set (anything named LMG is always held)", "Holding fire for ")
+    _G.__AutoKillRefresh = function() refreshAllowed() refreshHold() end
+
+    note("Works best in first person. Picks the closest living, non-ally player without spawn protection. Standing targets are shot while you teleport randomly around them; KO'd targets get stomped right away. The aim point leads moving targets using their measured speed plus your ping, and against fast movers (macro users) it stays within 4 studs so shots land. Automatic guns on the hold-fire list (and anything named LMG) are held down; if a gun's ammo stops dropping it re-presses the trigger. It never unequips your weapon.", 160)
 end
 
 section("Info")
@@ -1990,6 +2044,8 @@ local function collectConfig()
     for _, g in ipairs(trackedGuns) do table.insert(data.guns, g) end
     data.akWeapons = {}
     for _, g in ipairs(_G.__AutoKillWeapons or {}) do table.insert(data.akWeapons, g) end
+    data.akHold = {}
+    for _, g in ipairs(_G.__AutoKillHold or {}) do table.insert(data.akHold, g) end
     return data
 end
 
@@ -2021,6 +2077,14 @@ local function applyConfig(data)
         local w = _G.__AutoKillWeapons
         for i = #w, 1, -1 do table.remove(w, i) end
         for _, g in ipairs(data.akWeapons) do
+            if type(g) == "string" then table.insert(w, g) end
+        end
+        if _G.__AutoKillRefresh then _G.__AutoKillRefresh() end
+    end
+    if type(data.akHold) == "table" and _G.__AutoKillHold then
+        local w = _G.__AutoKillHold
+        for i = #w, 1, -1 do table.remove(w, i) end
+        for _, g in ipairs(data.akHold) do
             if type(g) == "string" then table.insert(w, g) end
         end
         if _G.__AutoKillRefresh then _G.__AutoKillRefresh() end
