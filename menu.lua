@@ -1259,6 +1259,164 @@ slider("Anti-death health %", 5, 90, adThreshold, 1, function(v) adThreshold = v
 slider("Anti-death height (studs)", 200, 5000, adHeight, 100, function(v) adHeight = v end)
 note("When your health drops below the set percentage, you're teleported straight up above the map onto a platform only you can see, and held there until your health is back above it. Then you return to where you were.", 80)
 
+section("Auto kill")
+do
+    local akOn = false
+    local akOffset = 4
+    local akTarget, akChar, akPhase, akSince
+    local blacklist = {}
+    local m1p = mouse1press or mouse1down
+    local m1r = mouse1release or mouse1up
+    local pressed, lastShot, lastStomp = false, 0, 0
+    local conn
+    local STEP = "ScoobisAutoKill"
+
+    local function release()
+        if pressed then
+            pressed = false
+            if m1r then pcall(m1r) end
+        end
+    end
+
+    local function fire(tool)
+        if os.clock() - lastShot < 0.06 then return end
+        lastShot = os.clock()
+        if m1p and m1r then
+            pcall(m1p)
+            pressed = true
+            task.delay(0.03, function() if pressed then release() end end)
+        else
+            pcall(function() tool:Activate() end)
+            task.defer(function() pcall(function() tool:Deactivate() end) end)
+        end
+    end
+
+    local function pickTarget()
+        local me = myRoot()
+        if not me then return nil end
+        local best, bestD
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and not allies[p.UserId] and (blacklist[p.UserId] or 0) < os.clock() then
+                local ch = p.Character
+                local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+                local r = ch and ch:FindFirstChild("HumanoidRootPart")
+                if hum and r and hum.Health > 0 and not isKO(ch) then
+                    local d = (r.Position - me.Position).Magnitude
+                    if not bestD or d < bestD then best, bestD = p, d end
+                end
+            end
+        end
+        return best
+    end
+
+    local function drop(blockSeconds)
+        if akTarget and blockSeconds then blacklist[akTarget.UserId] = os.clock() + blockSeconds end
+        akTarget, akChar, akPhase = nil, nil, nil
+        release()
+    end
+
+    local function step()
+        if not akOn then return end
+        local ch, me, hum = LP.Character, myRoot(), myHum()
+        if not (ch and me and hum) or hum.Health <= 0 or shopBusy or adAway or isKO(ch) then
+            release()
+            return
+        end
+
+        if not akTarget then
+            akTarget = pickTarget()
+            if not akTarget then return end
+            akChar, akPhase, akSince = akTarget.Character, "shoot", os.clock()
+            notify("Auto kill: " .. akTarget.DisplayName)
+        end
+
+        local tch = akTarget.Character
+        local thum = tch and tch:FindFirstChildOfClass("Humanoid")
+        local troot = tch and tch:FindFirstChild("HumanoidRootPart")
+        if tch ~= akChar or not (thum and troot) or thum.Health <= 0 then
+            if akPhase == "stomp" then notify("Stomp confirmed") end
+            drop(nil)
+            return
+        end
+
+        local ko = isKO(tch)
+        if akPhase == "shoot" and ko then
+            akPhase, akSince = "stomp", os.clock()
+            release()
+        elseif akPhase == "stomp" and not ko then
+            akPhase, akSince = "shoot", os.clock()
+        end
+
+        if akPhase == "shoot" then
+            if os.clock() - akSince > 15 then
+                notify("Auto kill: skipped (took too long)")
+                drop(10)
+                return
+            end
+            local head = tch:FindFirstChild("Head") or troot
+            me.CFrame = CFrame.new(head.Position + Vector3.new(0, akOffset, 0))
+            me.AssemblyLinearVelocity = Vector3.zero
+            local tool = ch:FindFirstChildOfClass("Tool")
+            if not tool then
+                local bp = LP:FindFirstChild("Backpack")
+                if bp then
+                    for _, t in ipairs(bp:GetChildren()) do
+                        if t:IsA("Tool") and t:FindFirstChild("Ammo") then
+                            pcall(function() hum:EquipTool(t) end)
+                            break
+                        end
+                    end
+                end
+                return
+            end
+            local c = workspace.CurrentCamera
+            if c and mousemoveabs and UIS.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+                local v = c:WorldToViewportPoint(head.Position)
+                pcall(mousemoveabs, v.X, v.Y)
+            end
+            fire(tool)
+        else
+            if os.clock() - akSince > 5 then
+                notify("Auto kill: stomp not confirmed, skipping")
+                drop(10)
+                return
+            end
+            me.CFrame = CFrame.new(troot.Position + Vector3.new(0, 3, 0))
+            me.AssemblyLinearVelocity = Vector3.zero
+            if os.clock() - lastStomp > 0.1 then
+                lastStomp = os.clock()
+                local ev = mainEvent()
+                if ev then pcall(function() ev:FireServer("Stomp") end) end
+            end
+        end
+    end
+
+    local function stop()
+        akOn = false
+        if conn then conn:Disconnect() conn = nil end
+        pcall(function() RunService:UnbindFromRenderStep(STEP) end)
+        drop(nil)
+    end
+    _G.__AutoKillStop = stop
+
+    toggle("Auto kill", function(on)
+        stop()
+        if not on then return end
+        akOn = true
+        blacklist = {}
+        conn = RunService.Heartbeat:Connect(step)
+        RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 2, function()
+            if not (akOn and akTarget and akPhase == "shoot") then return end
+            local c = workspace.CurrentCamera
+            local tch = akTarget.Character
+            local head = tch and tch:FindFirstChild("Head")
+            if c and head then c.CFrame = CFrame.new(c.CFrame.Position, head.Position) end
+        end)
+    end)
+    slider("Auto kill height above head", 2, 10, akOffset, 0.5, function(v) akOffset = v end)
+    note("Picks the closest living, non-KO'd, non-ally player, teleports you above their head and shoots them with your equipped gun (it equips one with an Ammo value if your hands are empty). Once they're KO'd it stomps them, and moves to the next player when the stomp kills them. Gives up on a target after 15 s of shooting or 5 s of stomping.", 110)
+end
+
 section("Info")
 local cashLbl = note("Cash: ...", 18)
 task.spawn(function()
@@ -1420,7 +1578,8 @@ slider("Smoothness", 0.05, 1, Settings.Smooth, 0.05, function(v) Settings.Smooth
 section("Triggerbot")
 toggle("Triggerbot (hold RMB)", function(on) Settings.Trigger = on end)
 slider("Trigger delay (s)", 0, 0.5, Settings.TrigDelay, 0.01, function(v) Settings.TrigDelay = v end)
-button("Fire method: tool activate", function(b)
+local trigBtn
+trigBtn = button("Fire method: mouse click", function(b)
     Settings.TrigClick = not Settings.TrigClick
     b.Text = "Fire method: " .. (Settings.TrigClick and "mouse click" or "tool activate")
 end)
@@ -1946,10 +2105,18 @@ end
 do
     local lastShot = 0
     local heldTool
+    local pressed = false
+    local m1p = mouse1press or mouse1down
+    local m1r = mouse1release or mouse1up
+    Settings.TrigClick = m1p ~= nil and m1r ~= nil
     local tparams = RaycastParams.new()
     tparams.FilterType = Enum.RaycastFilterType.Exclude
 
     local function release()
+        if pressed then
+            pressed = false
+            if m1r then pcall(m1r) end
+        end
         if heldTool then
             local t = heldTool
             heldTool = nil
@@ -1992,8 +2159,12 @@ do
         end
         if os.clock() - lastShot < Settings.TrigDelay then return end
         lastShot = os.clock()
-        if Settings.TrigClick and type(mouse1click) == "function" then
-            pcall(mouse1click)
+        if Settings.TrigClick and m1p and m1r then
+            pcall(m1p)
+            pressed = true
+            task.delay(0.03, function()
+                if pressed then release() end
+            end)
         else
             heldTool = tool
             pcall(function() tool:Activate() end)
@@ -2137,6 +2308,7 @@ unloadMenu = function()
     cashOn = false
     gunBuyOn = false
     ammoBuyOn = false
+    if _G.__AutoKillStop then _G.__AutoKillStop() end
     if adConn then adConn:Disconnect() end
     adReturn(true)
     if noSlowConn then noSlowConn:Disconnect() end
