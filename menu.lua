@@ -696,10 +696,8 @@ note("Auto stomp repeatedly fires Da Hood's Stomp remote (ReplicatedStorage.Main
 
 section("Anti-stomp")
 local antiStompConn
-local stompTrigger, stompDepth = 15, 8
-local stompMode, stompTest = "hide", false
-local ssHidden, ssChar, ssOrigCF, ssHoldCF, ssCollide = false, nil, nil, nil, {}
-local lastStatus, lastReset = 0, 0
+local stompDistance = 30
+local lastReset = 0
 
 local function isKO(char)
     local be = char and char:FindFirstChild("BodyEffects")
@@ -707,140 +705,30 @@ local function isKO(char)
     return ko ~= nil and ko.Value == true
 end
 
-local function nearestOther(pos)
-    local best
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP then
-            local ch = p.Character
-            local r = ch and ch:FindFirstChild("HumanoidRootPart")
-            if r and not isKO(ch) then
-                local d = (r.Position - pos).Magnitude
-                if not best or d < best then best = d end
-            end
-        end
-    end
-    return best
-end
-
-local function enemyNear(pos, dist)
-    local d = nearestOther(pos)
-    return d ~= nil and d <= dist
-end
-
-local function ssRestore(returnHome)
-    if not ssHidden then return end
-    ssHidden = false
-    if returnHome and ssOrigCF and ssChar and ssChar.Parent and LP.Character == ssChar then
-        ssChar:PivotTo(ssOrigCF)
-    end
-    for part, was in pairs(ssCollide) do
-        if part and part.Parent then part.CanCollide = was end
-    end
-    ssCollide = {}
-end
-
-local function ssHide(root)
-    local ch = LP.Character
-    ssChar = ch
-    ssOrigCF = ch:GetPivot()
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {ch}
-    local hit = workspace:Raycast(root.Position, Vector3.new(0, -60, 0), params)
-    local groundY = hit and hit.Position.Y or (root.Position.Y - 3)
-    local rot = ssOrigCF - ssOrigCF.Position
-    ssHoldCF = CFrame.new(ssOrigCF.Position.X, groundY - stompDepth, ssOrigCF.Position.Z) * rot
-    ssCollide = {}
-    for _, part in ipairs(ch:GetDescendants()) do
-        if part:IsA("BasePart") then
-            ssCollide[part] = part.CanCollide
-            part.CanCollide = false
-        end
-    end
-    ssHidden = true
-end
-
-local antiStatus
 toggle("Anti-stomp", function(on)
     if antiStompConn then antiStompConn:Disconnect() antiStompConn = nil end
-    ssRestore(true)
-    if not on then
-        antiStatus.Text = "Anti-stomp: off"
-        return
-    end
-    antiStompConn = RunService.Heartbeat:Connect(function()
-        local ch, root = LP.Character, myRoot()
-        if not ch or not root then
-            ssHidden = false
-            ssCollide = {}
-            return
-        end
-        if ssHidden and ssChar ~= ch then
-            ssHidden = false
-            ssCollide = {}
-            return
-        end
-
-        local realKO = isKO(ch)
-        if os.clock() - lastStatus > 0.25 then
-            lastStatus = os.clock()
-            local ref = (ssHidden and ssOrigCF) and ssOrigCF.Position or root.Position
-            local d = nearestOther(ref)
-            antiStatus.Text = string.format("KO: %s | nearest: %s | %s%s",
-                realKO and "yes" or "no",
-                d and string.format("%.1f", d) or "none",
-                ssHidden and "hidden" or "idle",
-                stompTest and " | TEST" or "")
-        end
-
-        if not (realKO or stompTest) then
-            ssRestore(true)
-            return
-        end
-
-        if stompMode == "reset" then
-            if enemyNear(root.Position, stompTrigger) and os.clock() - lastReset > 2 then
-                lastReset = os.clock()
-                notify("Anti-stomp: resetting")
-                ch:Destroy()
+    if on then
+        antiStompConn = RunService.Heartbeat:Connect(function()
+            local ch, root = LP.Character, myRoot()
+            if not ch or not root or not isKO(ch) then return end
+            if os.clock() - lastReset < 2 then return end
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LP then
+                    local pch = p.Character
+                    local r = pch and pch:FindFirstChild("HumanoidRootPart")
+                    if r and not isKO(pch) and (r.Position - root.Position).Magnitude <= stompDistance then
+                        lastReset = os.clock()
+                        notify("Anti-stomp: resetting")
+                        ch:Destroy()
+                        return
+                    end
+                end
             end
-            return
-        end
-
-        if not ssHidden then
-            if enemyNear(root.Position, stompTrigger) then
-                ssHide(root)
-                notify("Anti-stomp: hiding")
-            end
-        else
-            ch:PivotTo(ssHoldCF)
-            root.AssemblyLinearVelocity = Vector3.zero
-            if not enemyNear(ssOrigCF.Position, stompTrigger + 8) then
-                ssRestore(true)
-                notify("Anti-stomp: back")
-            end
-        end
-    end)
-end)
-antiStatus = note("Anti-stomp: off", 18)
-button("Mode: hide under floor", function(b)
-    ssRestore(true)
-    if stompMode == "hide" then
-        stompMode = "reset"
-        b.Text = "Mode: reset character"
-    else
-        stompMode = "hide"
-        b.Text = "Mode: hide under floor"
+        end)
     end
 end)
-button("Test mode (ignore KO): OFF", function(b)
-    stompTest = not stompTest
-    ssRestore(true)
-    b.Text = "Test mode (ignore KO): " .. (stompTest and "ON" or "OFF")
-end)
-slider("Anti-stomp trigger distance", 5, 40, stompTrigger, 1, function(v) stompTrigger = v end)
-slider("Anti-stomp depth under floor", 3, 25, stompDepth, 1, function(v) stompDepth = v end)
-note("Hide mode moves your whole character under the floor while you're KO'd and someone who isn't KO'd is within the trigger distance, then brings you back. Reset mode destroys your character instead. Test mode skips the KO check so you can see whether the movement works.", 80)
+slider("Anti-stomp distance", 5, 60, stompDistance, 1, function(v) stompDistance = v end)
+note("While you're KO'd, if a player who isn't KO'd gets within this distance, your character is destroyed so you respawn instead of being stomped.", 54)
 
 section("Info")
 local cashLbl = note("Cash: ...", 18)
@@ -1549,7 +1437,6 @@ unloadMenu = function()
     stompOn = false
     if antiGrabConn then antiGrabConn:Disconnect() end
     if antiStompConn then antiStompConn:Disconnect() end
-    ssRestore(true)
     if tpwalkConn then tpwalkConn:Disconnect() end
     if noclipConn then noclipConn:Disconnect() end
     if afkConn then afkConn:Disconnect() end
