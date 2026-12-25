@@ -813,6 +813,7 @@ note("While you're KO'd, if a player who isn't KO'd gets within this distance, y
 
 section("Exclusive")
 local canClick = type(fireclickdetector) == "function"
+local shopBusy = false
 local function shopFolder()
     local ig = workspace:FindFirstChild("Ignored")
     return ig and ig:FindFirstChild("Shop")
@@ -889,7 +890,8 @@ toggle("Auto armor", function(on)
                             end
                         end
                     end
-                    if item then
+                    if item and not shopBusy then
+                        shopBusy = true
                         local home = root.CFrame
                         root.CFrame = item.Head.CFrame
                         task.wait(0.3)
@@ -898,6 +900,7 @@ toggle("Auto armor", function(on)
                             task.wait(0.15)
                         end
                         root.CFrame = home
+                        shopBusy = false
                         task.wait(2)
                     end
                 end
@@ -924,13 +927,15 @@ toggle("Auto collect cash drops", function(on)
                                 local dist = (d.Position - root.Position).Magnitude
                                 if dist <= 18 then
                                     pcall(fireclickdetector, cd)
-                                elseif cashTp and dist <= 300 then
+                                elseif cashTp and dist <= 300 and not shopBusy then
+                                    shopBusy = true
                                     local home = root.CFrame
                                     root.CFrame = d.CFrame
                                     task.wait(0.15)
                                     pcall(fireclickdetector, cd)
                                     task.wait(0.1)
                                     root.CFrame = home
+                                    shopBusy = false
                                 end
                             end
                         end
@@ -943,6 +948,186 @@ toggle("Auto collect cash drops", function(on)
 end)
 toggle("Cash collect: teleport to drops", function(on) cashTp = on end)
 note("No slowdown removes the game's slow effects. Auto reload fires the Reload remote when your gun's Ammo hits 0. Auto armor buys armor from the shop when yours is 0 and you can afford it, then returns you. Cash collect picks up MoneyDrops within 18 studs; teleport mode flies to drops up to 300 studs away and back.", 110)
+
+section("Auto buy")
+local trackedGuns = {}
+local gunHolder
+
+local function priceOf(item)
+    local s = item.Name:match("%$([%d,]+)") or "0"
+    s = s:gsub(",", "")
+    return tonumber(s) or 0
+end
+
+local function findShopItem(gun, wantAmmo)
+    local shop = shopFolder()
+    if not shop then return nil end
+    local g = gun:lower()
+    for _, c in ipairs(shop:GetChildren()) do
+        local n = c.Name:lower()
+        local isAmmo = n:find("ammo", 1, true) ~= nil
+        local matches
+        if wantAmmo then
+            matches = isAmmo and n:find(g, 1, true) ~= nil
+        else
+            matches = (not isAmmo) and n:find("[" .. g .. "]", 1, true) ~= nil
+        end
+        if matches and c:FindFirstChild("ClickDetector") and c:FindFirstChild("Head") then
+            return c
+        end
+    end
+end
+
+local function buyAt(item, clicks)
+    local root = myRoot()
+    if not root then return false end
+    shopBusy = true
+    local home = root.CFrame
+    root.CFrame = item.Head.CFrame
+    task.wait(0.3)
+    for _ = 1, clicks do
+        pcall(fireclickdetector, item.ClickDetector)
+        task.wait(0.2)
+    end
+    local r2 = myRoot()
+    if r2 then r2.CFrame = home end
+    shopBusy = false
+    return true
+end
+
+local function hasTool(name)
+    local ch = LP.Character
+    local bp = LP:FindFirstChild("Backpack")
+    return (bp and bp:FindFirstChild(name)) or (ch and ch:FindFirstChild(name))
+end
+
+local function refreshGunRows()
+    for _, c in ipairs(gunHolder:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
+    end
+    if #trackedGuns == 0 then
+        local e = new("Frame", {Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1}, gunHolder)
+        new("TextLabel", {
+            Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "No guns tracked yet",
+            TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        }, e)
+        return
+    end
+    for i, g in ipairs(trackedGuns) do
+        local row = new("Frame", {Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.PANEL, BorderSizePixel = 0}, gunHolder)
+        round(row, 5)
+        new("TextLabel", {
+            Size = UDim2.new(1,-40,1,0), Position = UDim2.fromOffset(8,0), BackgroundTransparency = 1,
+            Text = "[" .. g .. "]", TextColor3 = C.TEXT, Font = Enum.Font.Gotham, TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, row)
+        local x = new("TextButton", {
+            Size = UDim2.fromOffset(22,18), Position = UDim2.new(1,-28,0.5,-9), BackgroundColor3 = C.OFF,
+            Text = "x", TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false,
+        }, row)
+        round(x, 4)
+        x.MouseButton1Click:Connect(function()
+            local idx = table.find(trackedGuns, g)
+            if idx then table.remove(trackedGuns, idx) end
+            refreshGunRows()
+        end)
+    end
+end
+
+listDropdown("Add gun to keep stocked",
+    function()
+        local seen, out = {}, {}
+        local shop = shopFolder()
+        if shop then
+            for _, c in ipairs(shop:GetChildren()) do
+                local b = c.Name:match("%[(.-)%]")
+                if b and not c.Name:lower():find("ammo", 1, true) and not seen[b] then
+                    seen[b] = true
+                    table.insert(out, b)
+                end
+            end
+        end
+        table.sort(out)
+        return out
+    end,
+    function(name, api)
+        api.setText("Add gun to keep stocked")
+        if not table.find(trackedGuns, name) then
+            table.insert(trackedGuns, name)
+            refreshGunRows()
+            notify("Tracking [" .. name .. "]")
+        end
+    end)
+
+gunHolder = new("Frame", {
+    Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    LayoutOrder = nextOrder(),
+}, content)
+new("UIListLayout", {Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder}, gunHolder)
+refreshGunRows()
+
+local gunBuyOn, ammoBuyOn = false, false
+local ammoThreshold, ammoClicks = 100, 5
+local lastGunBuy, lastAmmoBuy = {}, {}
+
+toggle("Auto buy guns", function(on)
+    gunBuyOn = on
+    if on then
+        task.spawn(function()
+            while gunBuyOn do
+                local ch, root = LP.Character, myRoot()
+                if canClick and root and ch and not shopBusy and not isKO(ch) then
+                    for _, g in ipairs(trackedGuns) do
+                        if not hasTool("[" .. g .. "]") and os.clock() - (lastGunBuy[g] or 0) > 6 then
+                            local item = findShopItem(g, false)
+                            if item and cashValue() >= priceOf(item) then
+                                lastGunBuy[g] = os.clock()
+                                buyAt(item, 2)
+                                notify("Bought [" .. g .. "]")
+                                break
+                            end
+                        end
+                    end
+                end
+                task.wait(1)
+            end
+        end)
+    end
+end)
+
+toggle("Auto buy ammo", function(on)
+    ammoBuyOn = on
+    if on then
+        task.spawn(function()
+            while ammoBuyOn do
+                local ch, root = LP.Character, myRoot()
+                if canClick and root and ch and not shopBusy and not isKO(ch) then
+                    local tools = {}
+                    local bp = LP:FindFirstChild("Backpack")
+                    if bp then for _, t in ipairs(bp:GetChildren()) do table.insert(tools, t) end end
+                    for _, t in ipairs(ch:GetChildren()) do table.insert(tools, t) end
+                    for _, t in ipairs(tools) do
+                        local ammo = t:IsA("Tool") and t:FindFirstChild("Ammo")
+                        if ammo and ammo.Value < ammoThreshold and os.clock() - (lastAmmoBuy[t.Name] or 0) > 10 then
+                            local gun = t.Name:match("%[(.-)%]") or t.Name
+                            local item = findShopItem(gun, true)
+                            if item and cashValue() >= priceOf(item) then
+                                lastAmmoBuy[t.Name] = os.clock()
+                                buyAt(item, ammoClicks)
+                                notify("Bought ammo: " .. gun)
+                                break
+                            end
+                        end
+                    end
+                end
+                task.wait(1)
+            end
+        end)
+    end
+end)
+slider("Ammo threshold", 0, 300, ammoThreshold, 5, function(v) ammoThreshold = v end)
+slider("Ammo buy clicks", 1, 10, ammoClicks, 1, function(v) ammoClicks = v end)
+note("Auto buy guns: if a tracked gun's tool isn't in your inventory, it teleports to that gun's shop pad, clicks it, and returns you. Auto buy ammo: if any gun's Ammo value is below the threshold, it goes to that gun's ammo pad, clicks it the set number of times, and returns you. Each gun has a cooldown so it can't loop forever.", 120)
 
 section("Info")
 local cashLbl = note("Cash: ...", 18)
@@ -1303,6 +1488,8 @@ local function collectConfig()
     end
     for name, s in pairs(sliders) do data.sliders[name] = s.Get() end
     for name, key in pairs(binds) do data.binds[name] = encodeKey(key) end
+    data.guns = {}
+    for _, g in ipairs(trackedGuns) do table.insert(data.guns, g) end
     return data
 end
 
@@ -1322,6 +1509,13 @@ local function applyConfig(data)
     if data.part == "Head" or data.part == "HumanoidRootPart" then
         Settings.Part = data.part
         partBtn.Text = "Target part: " .. (Settings.Part == "Head" and "Head" or "Body")
+    end
+    if type(data.guns) == "table" then
+        for i = #trackedGuns, 1, -1 do table.remove(trackedGuns, i) end
+        for _, g in ipairs(data.guns) do
+            if type(g) == "string" then table.insert(trackedGuns, g) end
+        end
+        refreshGunRows()
     end
     if type(data.binds) == "table" then
         for k in pairs(binds) do binds[k] = nil end
@@ -1739,6 +1933,8 @@ unloadMenu = function()
     reloadOn = false
     armorOn = false
     cashOn = false
+    gunBuyOn = false
+    ammoBuyOn = false
     if noSlowConn then noSlowConn:Disconnect() end
     if antiGrabConn then antiGrabConn:Disconnect() end
     if antiStompConn then antiStompConn:Disconnect() end
