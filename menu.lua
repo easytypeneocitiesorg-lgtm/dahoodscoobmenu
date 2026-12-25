@@ -694,6 +694,94 @@ toggle("Auto stomp", function(on)
 end)
 note("Auto stomp repeatedly fires Da Hood's Stomp remote (ReplicatedStorage.MainEvent).", 30)
 
+section("Anti-stomp")
+local antiStompConn
+local stompTrigger, stompDepth = 15, 8
+local ssHidden, ssChar, ssOrigCF, ssHoldCF, ssCollide = false, nil, nil, nil, {}
+
+local function isKO(char)
+    local be = char and char:FindFirstChild("BodyEffects")
+    local ko = be and be:FindFirstChild("K.O")
+    return ko ~= nil and ko.Value == true
+end
+
+local function enemyNear(pos, dist)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local ch = p.Character
+            local r = ch and ch:FindFirstChild("HumanoidRootPart")
+            if r and not isKO(ch) and (r.Position - pos).Magnitude <= dist then return true end
+        end
+    end
+    return false
+end
+
+local function ssRestore(returnHome)
+    if not ssHidden then return end
+    ssHidden = false
+    local root = myRoot()
+    if root and returnHome and ssOrigCF and LP.Character == ssChar then root.CFrame = ssOrigCF end
+    for part, was in pairs(ssCollide) do
+        if part and part.Parent then part.CanCollide = was end
+    end
+    ssCollide = {}
+end
+
+local function ssHide(root)
+    local ch = LP.Character
+    ssChar = ch
+    ssOrigCF = root.CFrame
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {ch}
+    local hit = workspace:Raycast(root.Position, Vector3.new(0, -60, 0), params)
+    local groundY = hit and hit.Position.Y or (root.Position.Y - 3)
+    local rot = root.CFrame - root.CFrame.Position
+    ssHoldCF = CFrame.new(root.Position.X, groundY - stompDepth, root.Position.Z) * rot
+    ssCollide = {}
+    for _, part in ipairs(ch:GetDescendants()) do
+        if part:IsA("BasePart") then
+            ssCollide[part] = part.CanCollide
+            part.CanCollide = false
+        end
+    end
+    ssHidden = true
+end
+
+toggle("Anti-stomp", function(on)
+    if antiStompConn then antiStompConn:Disconnect() antiStompConn = nil end
+    ssRestore(true)
+    if on then
+        antiStompConn = RunService.Heartbeat:Connect(function()
+            local ch, root = LP.Character, myRoot()
+            if not ch or not root then
+                ssHidden = false
+                ssCollide = {}
+                return
+            end
+            if ssHidden and ssChar ~= ch then
+                ssHidden = false
+                ssCollide = {}
+                return
+            end
+            if not isKO(ch) then
+                ssRestore(true)
+                return
+            end
+            if not ssHidden then
+                if enemyNear(root.Position, stompTrigger) then ssHide(root) end
+            else
+                root.CFrame = ssHoldCF
+                root.AssemblyLinearVelocity = Vector3.zero
+                if not enemyNear(ssOrigCF.Position, stompTrigger + 8) then ssRestore(true) end
+            end
+        end)
+    end
+end)
+slider("Anti-stomp trigger distance", 5, 40, stompTrigger, 1, function(v) stompTrigger = v end)
+slider("Anti-stomp depth under floor", 3, 25, stompDepth, 1, function(v) stompDepth = v end)
+note("While you're KO'd, if a player who isn't KO'd gets within the trigger distance, you're moved under the floor and held there. You return to your spot once they leave or you get up.", 66)
+
 section("Info")
 local cashLbl = note("Cash: ...", 18)
 task.spawn(function()
@@ -1400,6 +1488,8 @@ unloadMenu = function()
     stopFly() stopSpectate()
     stompOn = false
     if antiGrabConn then antiGrabConn:Disconnect() end
+    if antiStompConn then antiStompConn:Disconnect() end
+    ssRestore(true)
     if tpwalkConn then tpwalkConn:Disconnect() end
     if noclipConn then noclipConn:Disconnect() end
     if afkConn then afkConn:Disconnect() end
