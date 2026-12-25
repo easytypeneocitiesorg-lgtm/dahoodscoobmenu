@@ -1263,13 +1263,16 @@ note("When your health drops below the set percentage, you're teleported straigh
 section("Auto kill")
 do
     local akOn = false
-    local akOffset = 4
-    local akTarget, akChar, akPhase, akSince
+    local akRadius, akTpDelay = 8, 0.03
+    local akTarget, akChar, akPhase, akSince, akCash0
+    local akWeapons = {}
+    local weaponHolder
     local blacklist = {}
-    local lastShot, lastStomp = 0, 0
+    local lastShot, lastStomp, lastTp = 0, 0, 0
     local heldTool
     local conn
     local STEP = "ScoobisAutoKill"
+    _G.__AutoKillWeapons = akWeapons
 
     local function silent() return genv.__ScoobisSilentV2 end
 
@@ -1294,6 +1297,12 @@ do
                 pcall(function() tool:Deactivate() end)
             end
         end)
+    end
+
+    local function allowed(t)
+        if not t:IsA("Tool") then return false end
+        if #akWeapons == 0 then return t:FindFirstChild("Ammo") ~= nil end
+        return table.find(akWeapons, t.Name) ~= nil
     end
 
     local function bodyParts(ch)
@@ -1348,14 +1357,19 @@ do
         local thum = tch and tch:FindFirstChildOfClass("Humanoid")
         local troot = tch and tch:FindFirstChild("HumanoidRootPart")
         if tch ~= akChar or not (thum and troot) or thum.Health <= 0 then
-            if akPhase == "stomp" then notify("Stomp confirmed") end
+            drop(nil)
+            return
+        end
+
+        if akPhase == "stomp" and cashValue() > akCash0 then
+            notify("Stomp confirmed (+$" .. tostring(cashValue() - akCash0) .. ")")
             drop(nil)
             return
         end
 
         local ko = isKO(tch)
         if akPhase == "shoot" and ko then
-            akPhase, akSince = "stomp", os.clock()
+            akPhase, akSince, akCash0 = "stomp", os.clock(), cashValue()
             release()
         elseif akPhase == "stomp" and not ko then
             akPhase, akSince = "shoot", os.clock()
@@ -1368,14 +1382,17 @@ do
                 return
             end
             local head = tch:FindFirstChild("Head") or troot
-            me.CFrame = CFrame.new(head.Position + Vector3.new(0, akOffset, 0))
-            me.AssemblyLinearVelocity = Vector3.zero
+
             local tool = ch:FindFirstChildOfClass("Tool")
+            if tool and not allowed(tool) then
+                pcall(function() hum:UnequipTools() end)
+                tool = nil
+            end
             if not tool then
                 local bp = LP:FindFirstChild("Backpack")
                 if bp then
                     for _, t in ipairs(bp:GetChildren()) do
-                        if t:IsA("Tool") and t:FindFirstChild("Ammo") then
+                        if allowed(t) then
                             pcall(function() hum:EquipTool(t) end)
                             break
                         end
@@ -1383,14 +1400,24 @@ do
                 end
                 return
             end
+
+            if os.clock() - lastTp >= akTpDelay then
+                lastTp = os.clock()
+                local ang = math.random() * math.pi * 2
+                local rad = akRadius * (0.4 + 0.6 * math.random())
+                local h = math.random() * 7 - 2
+                local pos = head.Position + Vector3.new(math.cos(ang) * rad, h, math.sin(ang) * rad)
+                me.CFrame = CFrame.new(pos, head.Position)
+                me.AssemblyLinearVelocity = Vector3.zero
+            end
             local st = silent()
             if st then st.Force = {Part = head, Pos = head.Position} end
             fire(tool)
         else
             local st = silent()
             if st then st.Force = nil end
-            if os.clock() - akSince > 6 then
-                notify("Auto kill: stomp not confirmed, skipping")
+            if os.clock() - akSince > 8 then
+                notify("Auto kill: no cash gain from stomp, skipping")
                 drop(10)
                 return
             end
@@ -1428,8 +1455,76 @@ do
             if c and head then c.CFrame = CFrame.new(c.CFrame.Position, head.Position) end
         end)
     end)
-    slider("Auto kill height above head", 2, 10, akOffset, 0.5, function(v) akOffset = v end)
-    note("Picks the closest living, non-KO'd, non-ally player, teleports you above their head and shoots with your equipped gun. It never touches your real mouse: it fires the tool directly and redirects the shot with the silent-aim hook (needs hookmetamethod). Once they're KO'd it teleports to their ragdoll body (trying torso, then other parts) and stomps, then moves on when the stomp kills them.", 130)
+    slider("Auto kill teleport radius", 3, 20, akRadius, 1, function(v) akRadius = v end)
+    slider("Auto kill teleport delay (s)", 0, 0.5, akTpDelay, 0.01, function(v) akTpDelay = v end)
+
+    local function refreshWeaponRows()
+        for _, c in ipairs(weaponHolder:GetChildren()) do
+            if c:IsA("Frame") then c:Destroy() end
+        end
+        if #akWeapons == 0 then
+            local e = new("Frame", {Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1}, weaponHolder)
+            new("TextLabel", {
+                Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "No weapons set (uses any gun with Ammo)",
+                TextColor3 = C.MUTED, Font = Enum.Font.Gotham, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            }, e)
+            return
+        end
+        for _, g in ipairs(akWeapons) do
+            local row = new("Frame", {Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.PANEL, BorderSizePixel = 0}, weaponHolder)
+            round(row, 5)
+            new("TextLabel", {
+                Size = UDim2.new(1,-40,1,0), Position = UDim2.fromOffset(8,0), BackgroundTransparency = 1,
+                Text = g, TextColor3 = C.TEXT, Font = Enum.Font.Gotham, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            }, row)
+            local x = new("TextButton", {
+                Size = UDim2.fromOffset(22,18), Position = UDim2.new(1,-28,0.5,-9), BackgroundColor3 = C.OFF,
+                Text = "x", TextColor3 = C.TEXT, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false,
+            }, row)
+            round(x, 4)
+            x.MouseButton1Click:Connect(function()
+                local idx = table.find(akWeapons, g)
+                if idx then table.remove(akWeapons, idx) end
+                refreshWeaponRows()
+            end)
+        end
+    end
+    _G.__AutoKillRefresh = function() if weaponHolder then refreshWeaponRows() end end
+
+    listDropdown("Add allowed weapon",
+        function()
+            local seen, out = {}, {}
+            local function scan(container)
+                if not container then return end
+                for _, t in ipairs(container:GetChildren()) do
+                    if t:IsA("Tool") and not seen[t.Name] then
+                        seen[t.Name] = true
+                        table.insert(out, t.Name)
+                    end
+                end
+            end
+            scan(LP:FindFirstChild("Backpack"))
+            scan(LP.Character)
+            table.sort(out)
+            return out
+        end,
+        function(name, api)
+            api.setText("Add allowed weapon")
+            if not table.find(akWeapons, name) then
+                table.insert(akWeapons, name)
+                refreshWeaponRows()
+                notify("Auto kill may use " .. name)
+            end
+        end)
+    weaponHolder = new("Frame", {
+        Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        LayoutOrder = nextOrder(),
+    }, content)
+    new("UIListLayout", {Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder}, weaponHolder)
+    refreshWeaponRows()
+
+    note("Works best in first person. Picks the closest living, non-KO'd, non-ally player and teleports randomly around them while shooting with an allowed weapon (any gun with an Ammo value if none are chosen). Once they're KO'd it teleports onto their ragdoll and stomps, and moves to the next player as soon as your cash goes up. Never uses your real mouse.", 120)
 end
 
 section("Info")
@@ -1804,6 +1899,8 @@ local function collectConfig()
     for name, key in pairs(binds) do data.binds[name] = encodeKey(key) end
     data.guns = {}
     for _, g in ipairs(trackedGuns) do table.insert(data.guns, g) end
+    data.akWeapons = {}
+    for _, g in ipairs(_G.__AutoKillWeapons or {}) do table.insert(data.akWeapons, g) end
     return data
 end
 
@@ -1830,6 +1927,14 @@ local function applyConfig(data)
             if type(g) == "string" then table.insert(trackedGuns, g) end
         end
         refreshGunRows()
+    end
+    if type(data.akWeapons) == "table" and _G.__AutoKillWeapons then
+        local w = _G.__AutoKillWeapons
+        for i = #w, 1, -1 do table.remove(w, i) end
+        for _, g in ipairs(data.akWeapons) do
+            if type(g) == "string" then table.insert(w, g) end
+        end
+        if _G.__AutoKillRefresh then _G.__AutoKillRefresh() end
     end
     if type(data.binds) == "table" then
         for k in pairs(binds) do binds[k] = nil end
