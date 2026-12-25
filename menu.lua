@@ -1945,37 +1945,59 @@ end
 --// Triggerbot
 do
     local lastShot = 0
+    local heldTool
     local tparams = RaycastParams.new()
     tparams.FilterType = Enum.RaycastFilterType.Exclude
-    Settings.TrigConn = RunService.Heartbeat:Connect(function()
-        if not Settings.Trigger then return end
-        if not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
-        if UIS:GetFocusedTextBox() then return end
-        if os.clock() - lastShot < Settings.TrigDelay then return end
+
+    local function release()
+        if heldTool then
+            local t = heldTool
+            heldTool = nil
+            pcall(function() t:Deactivate() end)
+        end
+    end
+
+    local function aimedTool()
+        if not Settings.Trigger then return nil end
+        if not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return nil end
+        if UIS:GetFocusedTextBox() then return nil end
         local c = workspace.CurrentCamera
         local ch = LP.Character
         local tool = ch and ch:FindFirstChildOfClass("Tool")
-        if not (c and tool) then return end
+        if not (c and tool) then return nil end
         local m = UIS:GetMouseLocation()
         local ray = c:ViewportPointToRay(m.X, m.Y)
         tparams.FilterDescendantsInstances = {ch}
         local res = workspace:Raycast(ray.Origin, ray.Direction * 1000, tparams)
-        if not res then return end
+        if not res then return nil end
         local model = res.Instance:FindFirstAncestorOfClass("Model")
         local p = model and Players:GetPlayerFromCharacter(model)
-        if not p or p == LP or not isEnemy(p) then return end
+        if not p or p == LP or not isEnemy(p) then return nil end
         local hum = model:FindFirstChildOfClass("Humanoid")
-        if not hum or hum.Health <= 0 then return end
+        if not hum or hum.Health <= 0 then return nil end
         if Settings.SkipDowned then
             local be = model:FindFirstChild("BodyEffects")
             local ko = be and be:FindFirstChild("K.O")
-            if ko and ko.Value == true then return end
+            if ko and ko.Value == true then return nil end
         end
+        return tool
+    end
+
+    Settings.TrigRelease = release
+    Settings.TrigConn = RunService.Heartbeat:Connect(function()
+        local tool = aimedTool()
+        if not tool then
+            release()
+            return
+        end
+        if os.clock() - lastShot < Settings.TrigDelay then return end
         lastShot = os.clock()
         if Settings.TrigClick and type(mouse1click) == "function" then
             pcall(mouse1click)
         else
+            heldTool = tool
             pcall(function() tool:Activate() end)
+            task.defer(release)
         end
     end)
 end
@@ -2095,6 +2117,7 @@ end)
 _G.__ExtraCleanup = function()
     loop:Disconnect()
     if Settings.TrigConn then Settings.TrigConn:Disconnect() end
+    if Settings.TrigRelease then Settings.TrigRelease() end
     if velConn then velConn:Disconnect() end
     pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
     state.Enabled = false
