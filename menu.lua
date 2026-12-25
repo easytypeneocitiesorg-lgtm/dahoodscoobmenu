@@ -1263,7 +1263,7 @@ note("When your health drops below the set percentage, you're teleported straigh
 section("Auto kill")
 do
     local akOn = false
-    local akRadius, akTpDelay = 8, 0.03
+    local akRadius, akTpDelay, akSkip = 8, 0.03, 10
     local akTarget, akChar, akPhase, akSince, akCash0
     local akWeapons = {}
     local weaponHolder
@@ -1305,6 +1305,12 @@ do
         return table.find(akWeapons, t.Name) ~= nil
     end
 
+    local function protected(ch)
+        return ch:FindFirstChildOfClass("ForceField") ~= nil
+            or ch:FindFirstChild("ForceField") ~= nil
+            or ch:FindFirstChild("Forcefield") ~= nil
+    end
+
     local function bodyParts(ch)
         local out = {}
         for _, n in ipairs({"UpperTorso", "LowerTorso", "Torso", "Head", "HumanoidRootPart"}) do
@@ -1323,7 +1329,7 @@ do
                 local ch = p.Character
                 local hum = ch and ch:FindFirstChildOfClass("Humanoid")
                 local r = ch and ch:FindFirstChild("HumanoidRootPart")
-                if hum and r and hum.Health > 0 and not isKO(ch) then
+                if hum and r and hum.Health > 0 and not isKO(ch) and not protected(ch) then
                     local d = (r.Position - me.Position).Magnitude
                     if not bestD or d < bestD then best, bestD = p, d end
                 end
@@ -1361,6 +1367,12 @@ do
             return
         end
 
+        if akPhase == "shoot" and protected(tch) then
+            notify("Auto kill: target has spawn protection, skipping")
+            drop(nil)
+            return
+        end
+
         if akPhase == "stomp" and cashValue() > akCash0 then
             notify("Stomp confirmed (+$" .. tostring(cashValue() - akCash0) .. ")")
             drop(nil)
@@ -1376,7 +1388,7 @@ do
         end
 
         if akPhase == "shoot" then
-            if os.clock() - akSince > 15 then
+            if os.clock() - akSince > akSkip then
                 notify("Auto kill: skipped (took too long)")
                 drop(10)
                 return
@@ -1416,7 +1428,7 @@ do
         else
             local st = silent()
             if st then st.Force = nil end
-            if os.clock() - akSince > 8 then
+            if os.clock() - akSince > akSkip then
                 notify("Auto kill: no cash gain from stomp, skipping")
                 drop(10)
                 return
@@ -1457,6 +1469,7 @@ do
     end)
     slider("Auto kill teleport radius", 3, 20, akRadius, 1, function(v) akRadius = v end)
     slider("Auto kill teleport delay (s)", 0, 0.5, akTpDelay, 0.01, function(v) akTpDelay = v end)
+    slider("Auto kill skip after (s)", 5, 30, akSkip, 1, function(v) akSkip = v end)
 
     local function refreshWeaponRows()
         for _, c in ipairs(weaponHolder:GetChildren()) do
