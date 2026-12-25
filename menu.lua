@@ -748,6 +748,7 @@ slider("TP walk speed", 0.1, 5, tpwalkSpeed, 0.1, function(v) tpwalkSpeed = v en
 section("Actions")
 local stompOn = false
 local stompRange = 12
+local stompDelay = 0.05
 toggle("Auto stomp", function(on)
     stompOn = on
     if on then
@@ -773,12 +774,13 @@ toggle("Auto stomp", function(on)
                         pcall(function() ev:FireServer("Stomp") end)
                     end
                 end
-                task.wait(0.15)
+                task.wait(stompDelay)
             end
         end)
     end
 end)
 slider("Auto stomp range", 5, 30, stompRange, 1, function(v) stompRange = v end)
+slider("Auto stomp delay (s)", 0, 0.5, stompDelay, 0.01, function(v) stompDelay = v end)
 note("Only stomps when a KO'd player is within range, and never when the nearest KO'd player is an ally.", 30)
 
 section("Anti-stomp")
@@ -1095,8 +1097,18 @@ toggle("Auto buy guns", function(on)
     end
 end)
 
+local ammoSource = "MaxAmmo"
+local ammoLock = {}
+
+local function ammoValueOf(tool)
+    local v = tool:FindFirstChild(ammoSource)
+    if v and typeof(v.Value) == "number" then return v.Value end
+    return nil
+end
+
 toggle("Auto buy ammo", function(on)
     ammoBuyOn = on
+    ammoLock = {}
     if on then
         task.spawn(function()
             while ammoBuyOn do
@@ -1107,15 +1119,34 @@ toggle("Auto buy ammo", function(on)
                     if bp then for _, t in ipairs(bp:GetChildren()) do table.insert(tools, t) end end
                     for _, t in ipairs(ch:GetChildren()) do table.insert(tools, t) end
                     for _, t in ipairs(tools) do
-                        local ammo = t:IsA("Tool") and t:FindFirstChild("Ammo")
-                        if ammo and ammo.Value < ammoThreshold and os.clock() - (lastAmmoBuy[t.Name] or 0) > 10 then
-                            local gun = t.Name:match("%[(.-)%]") or t.Name
-                            local item = findShopItem(gun, true)
-                            if item and cashValue() >= priceOf(item) then
-                                lastAmmoBuy[t.Name] = os.clock()
-                                buyAt(item, ammoClicks)
-                                notify("Bought ammo: " .. gun)
-                                break
+                        local val = t:IsA("Tool") and ammoValueOf(t)
+                        if val then
+                            local st = ammoLock[t.Name]
+                            if st and st.waiting then
+                                if val ~= st.base then
+                                    st.waiting = false
+                                    st.fails = 0
+                                elseif os.clock() - st.t > 20 then
+                                    st.waiting = false
+                                    st.fails += 1
+                                    if st.fails >= 2 then
+                                        st.disabled = true
+                                        notify("Ammo value never changed - try the other ammo source")
+                                    end
+                                end
+                            end
+                            local fails = st and st.fails or 0
+                            local cooldown = math.min(10 * (2 ^ fails), 120)
+                            local ready = not st or (not st.waiting and not st.disabled and os.clock() - st.t > cooldown)
+                            if val < ammoThreshold and ready then
+                                local gun = t.Name:match("%[(.-)%]") or t.Name
+                                local item = findShopItem(gun, true)
+                                if item and cashValue() >= priceOf(item) then
+                                    ammoLock[t.Name] = {base = val, t = os.clock(), fails = fails, waiting = true}
+                                    buyAt(item, ammoClicks)
+                                    notify("Bought ammo: " .. gun)
+                                    break
+                                end
                             end
                         end
                     end
@@ -1125,9 +1156,38 @@ toggle("Auto buy ammo", function(on)
         end)
     end
 end)
+button("Ammo source: MaxAmmo", function(b)
+    ammoSource = (ammoSource == "MaxAmmo") and "Ammo" or "MaxAmmo"
+    ammoLock = {}
+    b.Text = "Ammo source: " .. ammoSource
+end)
 slider("Ammo threshold", 0, 300, ammoThreshold, 5, function(v) ammoThreshold = v end)
 slider("Ammo buy clicks", 1, 10, ammoClicks, 1, function(v) ammoClicks = v end)
-note("Auto buy guns: if a tracked gun's tool isn't in your inventory, it teleports to that gun's shop pad, clicks it, and returns you. Auto buy ammo: if any gun's Ammo value is below the threshold, it goes to that gun's ammo pad, clicks it the set number of times, and returns you. Each gun has a cooldown so it can't loop forever.", 120)
+local ammoReadout = note("Ammo reading: (hold a gun)", 30)
+task.spawn(function()
+    while gui.Parent do
+        local ch = LP.Character
+        local tool = ch and ch:FindFirstChildOfClass("Tool")
+        if not (tool and tool:FindFirstChild("Ammo")) then
+            local bp = LP:FindFirstChild("Backpack")
+            tool = nil
+            if bp then
+                for _, t in ipairs(bp:GetChildren()) do
+                    if t:IsA("Tool") and t:FindFirstChild("Ammo") then tool = t break end
+                end
+            end
+        end
+        if tool then
+            local a, m = tool:FindFirstChild("Ammo"), tool:FindFirstChild("MaxAmmo")
+            ammoReadout.Text = string.format("%s  Ammo = %s  MaxAmmo = %s  (checking %s)",
+                tool.Name, a and tostring(a.Value) or "n/a", m and tostring(m.Value) or "n/a", ammoSource)
+        else
+            ammoReadout.Text = "Ammo reading: no gun with an Ammo value found"
+        end
+        task.wait(0.5)
+    end
+end)
+note("Auto buy guns: if a tracked gun's tool isn't in your inventory, it teleports to that gun's shop pad, clicks it, and returns you. Auto buy ammo: when the checked ammo value of any gun is below the threshold, it goes to that gun's ammo pad, clicks it the set number of times, and returns you. It then waits for the value to actually change before buying again, and gives up on a gun if the value never moves. Use the live reading above to pick the right ammo source.", 150)
 
 section("Survival")
 local adConn, adAway, adChar, adHome, adSafe, adPlat = nil, false, nil, nil, nil, nil
