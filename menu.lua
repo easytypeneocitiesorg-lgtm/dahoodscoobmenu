@@ -761,7 +761,8 @@ toggle("Auto stomp", function(on)
                     for _, p in ipairs(Players:GetPlayers()) do
                         if p ~= LP then
                             local ch = p.Character
-                            local r = ch and ch:FindFirstChild("HumanoidRootPart")
+                            local r = ch and (ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+                                or ch:FindFirstChild("LowerTorso") or ch:FindFirstChild("HumanoidRootPart"))
                             if r and isKO(ch) then
                                 local d = (r.Position - root.Position).Magnitude
                                 if d <= stompRange and (not nearestD or d < nearestD) then
@@ -1265,30 +1266,43 @@ do
     local akOffset = 4
     local akTarget, akChar, akPhase, akSince
     local blacklist = {}
-    local m1p = mouse1press or mouse1down
-    local m1r = mouse1release or mouse1up
-    local pressed, lastShot, lastStomp = false, 0, 0
+    local lastShot, lastStomp = 0, 0
+    local heldTool
     local conn
     local STEP = "ScoobisAutoKill"
 
+    local function silent() return genv.__ScoobisSilentV2 end
+
     local function release()
-        if pressed then
-            pressed = false
-            if m1r then pcall(m1r) end
+        local st = silent()
+        if st then st.Force = nil end
+        if heldTool then
+            local t = heldTool
+            heldTool = nil
+            pcall(function() t:Deactivate() end)
         end
     end
 
     local function fire(tool)
         if os.clock() - lastShot < 0.06 then return end
         lastShot = os.clock()
-        if m1p and m1r then
-            pcall(m1p)
-            pressed = true
-            task.delay(0.03, function() if pressed then release() end end)
-        else
-            pcall(function() tool:Activate() end)
-            task.defer(function() pcall(function() tool:Deactivate() end) end)
+        heldTool = tool
+        pcall(function() tool:Activate() end)
+        task.defer(function()
+            if heldTool == tool then
+                heldTool = nil
+                pcall(function() tool:Deactivate() end)
+            end
+        end)
+    end
+
+    local function bodyParts(ch)
+        local out = {}
+        for _, n in ipairs({"UpperTorso", "LowerTorso", "Torso", "Head", "HumanoidRootPart"}) do
+            local part = ch:FindFirstChild(n)
+            if part and part:IsA("BasePart") then table.insert(out, part) end
         end
+        return out
     end
 
     local function pickTarget()
@@ -1369,19 +1383,20 @@ do
                 end
                 return
             end
-            local c = workspace.CurrentCamera
-            if c and mousemoveabs and UIS.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
-                local v = c:WorldToViewportPoint(head.Position)
-                pcall(mousemoveabs, v.X, v.Y)
-            end
+            local st = silent()
+            if st then st.Force = {Part = head, Pos = head.Position} end
             fire(tool)
         else
-            if os.clock() - akSince > 5 then
+            local st = silent()
+            if st then st.Force = nil end
+            if os.clock() - akSince > 6 then
                 notify("Auto kill: stomp not confirmed, skipping")
                 drop(10)
                 return
             end
-            me.CFrame = CFrame.new(troot.Position + Vector3.new(0, 3, 0))
+            local parts = bodyParts(tch)
+            local part = parts[(math.floor((os.clock() - akSince) / 1) % #parts) + 1] or troot
+            me.CFrame = CFrame.new(part.Position + Vector3.new(0, 3, 0))
             me.AssemblyLinearVelocity = Vector3.zero
             if os.clock() - lastStomp > 0.1 then
                 lastStomp = os.clock()
@@ -1414,7 +1429,7 @@ do
         end)
     end)
     slider("Auto kill height above head", 2, 10, akOffset, 0.5, function(v) akOffset = v end)
-    note("Picks the closest living, non-KO'd, non-ally player, teleports you above their head and shoots them with your equipped gun (it equips one with an Ammo value if your hands are empty). Once they're KO'd it stomps them, and moves to the next player when the stomp kills them. Gives up on a target after 15 s of shooting or 5 s of stomping.", 110)
+    note("Picks the closest living, non-KO'd, non-ally player, teleports you above their head and shoots with your equipped gun. It never touches your real mouse: it fires the tool directly and redirects the shot with the silent-aim hook (needs hookmetamethod). Once they're KO'd it teleports to their ragdoll body (trying torso, then other parts) and stomps, then moves on when the stomp kills them.", 130)
 end
 
 section("Info")
@@ -2213,7 +2228,12 @@ local loop = RunService.RenderStepped:Connect(function()
         silentCircle.Position = mousePos
     end
 
-    if Settings.Silent then
+    local force = state.Force
+    state.Enabled = Settings.Silent or force ~= nil
+    if force then
+        state.Target = force.Part
+        state.AimPos = force.Pos
+    elseif Settings.Silent then
         local t = getTarget(Settings.SilentFOV)
         state.Target = t
         if t then state.AimPos = aimPoint(t) end
@@ -2293,6 +2313,7 @@ _G.__ExtraCleanup = function()
     pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
     state.Enabled = false
     state.Target = nil
+    state.Force = nil
     if fovCircle then pcall(function() fovCircle:Remove() end) end
     if silentCircle then pcall(function() silentCircle:Remove() end) end
     for p in pairs(esp) do removeESP(p) end
