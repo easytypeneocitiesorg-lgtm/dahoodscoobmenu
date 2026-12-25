@@ -633,6 +633,78 @@ Players.PlayerRemoving:Connect(function(p)
 end)
 refreshDropdowns()
 
+--// TAB: DA HOOD
+newTab("Da Hood")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local function mainEvent() return ReplicatedStorage:FindFirstChild("MainEvent") end
+
+section("Grab protection")
+local function breakGrab()
+    local ch = LP.Character
+    local gc = ch and ch:FindFirstChild("GRABBING_CONSTRAINT")
+    if gc then
+        gc:Destroy()
+        return true
+    end
+    return false
+end
+local antiGrabConn
+toggle("Anti-grab", function(on)
+    if antiGrabConn then antiGrabConn:Disconnect() antiGrabConn = nil end
+    if on then
+        antiGrabConn = RunService.Heartbeat:Connect(function() breakGrab() end)
+    end
+end)
+local function doBreakGrab()
+    notify(breakGrab() and "Grab broken" or "You're not being grabbed")
+end
+button("Break grab now", doBreakGrab)
+registerFeature("Break grab now", doBreakGrab)
+note("Da Hood puts a GRABBING_CONSTRAINT on your character while you're grabbed. Anti-grab deletes it every frame, which frees you on your side. A client script can't reset the grabber's own state.", 66)
+
+section("TP walk")
+local tpwalkConn
+local tpwalkSpeed = 1
+toggle("TP walk", function(on)
+    if tpwalkConn then tpwalkConn:Disconnect() tpwalkConn = nil end
+    if on then
+        tpwalkConn = RunService.Heartbeat:Connect(function(dt)
+            local hum, root = myHum(), myRoot()
+            if hum and root and hum.MoveDirection.Magnitude > 0 then
+                root.CFrame = root.CFrame + hum.MoveDirection * tpwalkSpeed * dt * 60
+            end
+        end)
+    end
+end)
+slider("TP walk speed", 0.1, 5, tpwalkSpeed, 0.1, function(v) tpwalkSpeed = v end)
+
+section("Actions")
+local stompOn = false
+toggle("Auto stomp", function(on)
+    stompOn = on
+    if on then
+        task.spawn(function()
+            while stompOn do
+                local ev = mainEvent()
+                if ev then pcall(function() ev:FireServer("Stomp") end) end
+                task.wait(0.15)
+            end
+        end)
+    end
+end)
+note("Auto stomp repeatedly fires Da Hood's Stomp remote (ReplicatedStorage.MainEvent).", 30)
+
+section("Info")
+local cashLbl = note("Cash: ...", 18)
+task.spawn(function()
+    while gui.Parent do
+        local df = LP:FindFirstChild("DataFolder")
+        local cur = df and df:FindFirstChild("Currency")
+        cashLbl.Text = cur and ("Cash: " .. tostring(cur.Value)) or "Cash: n/a"
+        task.wait(1)
+    end
+end)
+
 --// TAB: MOVEMENT
 newTab("Movement")
 section("Flight")
@@ -712,7 +784,7 @@ end)
 newTab("Combat")
 local Settings = {
     Aim = false, ShowFOV = false, FOV = 150, Smooth = 0.35,
-    Part = "Head", TeamCheck = false, WallCheck = false,
+    Part = "Head", TeamCheck = false, WallCheck = false, SkipDowned = true,
     Silent = false, ShowSilentFOV = false, SilentFOV = 120, Prediction = 0.135,
     Box = false, Skeleton = false,
 }
@@ -768,6 +840,8 @@ toggle("Aimlock (hold RMB)", function(on) Settings.Aim = on end)
 toggle("Show aimlock FOV", function(on) Settings.ShowFOV = on end)
 toggle("Team check", function(on) Settings.TeamCheck = on end)
 toggle("Wall check", function(on) Settings.WallCheck = on end)
+local skipToggle = toggle("Skip KO'd / grabbed", function(on) Settings.SkipDowned = on end)
+skipToggle.Set(true)
 local partBtn = button("Target part: Head", function(b)
     Settings.Part = (Settings.Part == "Head") and "HumanoidRootPart" or "Head"
     b.Text = "Target part: " .. (Settings.Part == "Head" and "Head" or "Body")
@@ -1118,6 +1192,13 @@ local function visible(part, char)
     return (not res) or res.Instance:IsDescendantOf(char)
 end
 
+local function isDowned(char)
+    local be = char:FindFirstChild("BodyEffects")
+    local ko = be and be:FindFirstChild("K.O")
+    if ko and ko.Value then return true end
+    return char:FindFirstChild("GRABBING_CONSTRAINT") ~= nil
+end
+
 local function getTarget(fov)
     local mouse = UIS:GetMouseLocation()
     local best, bestDist = nil, fov
@@ -1126,7 +1207,7 @@ local function getTarget(fov)
             local char = p.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
             local part = char and char:FindFirstChild(Settings.Part)
-            if hum and hum.Health > 0 and part then
+            if hum and hum.Health > 0 and part and not (Settings.SkipDowned and isDowned(char)) then
                 local pos, onScreen = cam():WorldToViewportPoint(part.Position)
                 if onScreen then
                     local d = (Vector2.new(pos.X, pos.Y) - mouse).Magnitude
@@ -1317,6 +1398,9 @@ end
 unloadMenu = function()
     if _G.__ExtraCleanup then _G.__ExtraCleanup() end
     stopFly() stopSpectate()
+    stompOn = false
+    if antiGrabConn then antiGrabConn:Disconnect() end
+    if tpwalkConn then tpwalkConn:Disconnect() end
     if noclipConn then noclipConn:Disconnect() end
     if afkConn then afkConn:Disconnect() end
     gui:Destroy()
@@ -1326,6 +1410,7 @@ closeBtn.MouseButton1Click:Connect(unloadMenu)
 
 selectTab("Players")
 notify("Loaded - Insert to hide/show")
+if not mainEvent() then notify("Da Hood remotes not found - some features may not work") end
 
 -- Autoload config (if one is set)
 task.defer(function()
