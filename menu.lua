@@ -1353,6 +1353,7 @@ local Settings = {
     Silent = false, ShowSilentFOV = false, SilentFOV = 120, Prediction = 0.135,
     AutoPred = true, PingScale = 1, DistMs = 20,
     Box = false, Skeleton = false,
+    Trigger = false, TrigDelay = 0.05, TrigClick = false,
 }
 local hasDrawing = pcall(function() Drawing.new("Line"):Remove() end)
 
@@ -1415,6 +1416,15 @@ local partBtn = button("Target part: Head", function(b)
 end)
 slider("FOV radius", 20, 800, Settings.FOV, 5, function(v) Settings.FOV = v end)
 slider("Smoothness", 0.05, 1, Settings.Smooth, 0.05, function(v) Settings.Smooth = v end)
+
+section("Triggerbot")
+toggle("Triggerbot (hold RMB)", function(on) Settings.Trigger = on end)
+slider("Trigger delay (s)", 0, 0.5, Settings.TrigDelay, 0.01, function(v) Settings.TrigDelay = v end)
+button("Fire method: tool activate", function(b)
+    Settings.TrigClick = not Settings.TrigClick
+    b.Text = "Fire method: " .. (Settings.TrigClick and "mouse click" or "tool activate")
+end)
+note("Fires only while RMB is held and your crosshair is on a living enemy. Allies, KO'd players (if 'Skip KO'd' is on), team mates (if team check is on) and anything behind a wall are ignored.", 56)
 
 section("Silent aim")
 local silentToggle
@@ -1932,6 +1942,44 @@ local function w2s(pos)
     return Vector2.new(v.X, v.Y), on, v.Z
 end
 
+--// Triggerbot
+do
+    local lastShot = 0
+    local tparams = RaycastParams.new()
+    tparams.FilterType = Enum.RaycastFilterType.Exclude
+    Settings.TrigConn = RunService.Heartbeat:Connect(function()
+        if not Settings.Trigger then return end
+        if not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+        if UIS:GetFocusedTextBox() then return end
+        if os.clock() - lastShot < Settings.TrigDelay then return end
+        local c = workspace.CurrentCamera
+        local ch = LP.Character
+        local tool = ch and ch:FindFirstChildOfClass("Tool")
+        if not (c and tool) then return end
+        local m = UIS:GetMouseLocation()
+        local ray = c:ViewportPointToRay(m.X, m.Y)
+        tparams.FilterDescendantsInstances = {ch}
+        local res = workspace:Raycast(ray.Origin, ray.Direction * 1000, tparams)
+        if not res then return end
+        local model = res.Instance:FindFirstAncestorOfClass("Model")
+        local p = model and Players:GetPlayerFromCharacter(model)
+        if not p or p == LP or not isEnemy(p) then return end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        if Settings.SkipDowned then
+            local be = model:FindFirstChild("BodyEffects")
+            local ko = be and be:FindFirstChild("K.O")
+            if ko and ko.Value == true then return end
+        end
+        lastShot = os.clock()
+        if Settings.TrigClick and type(mouse1click) == "function" then
+            pcall(mouse1click)
+        else
+            pcall(function() tool:Activate() end)
+        end
+    end)
+end
+
 --// Aimlock: runs right after the camera script so it keeps the mouse lock
 local AIM_STEP = "ScoobisAimlock"
 pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
@@ -2046,6 +2094,7 @@ end)
 
 _G.__ExtraCleanup = function()
     loop:Disconnect()
+    if Settings.TrigConn then Settings.TrigConn:Disconnect() end
     if velConn then velConn:Disconnect() end
     pcall(function() RunService:UnbindFromRenderStep(AIM_STEP) end)
     state.Enabled = false
