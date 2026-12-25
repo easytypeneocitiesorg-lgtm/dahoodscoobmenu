@@ -1265,6 +1265,11 @@ do
     local akOn = false
     local akRadius, akTpDelay, akSkip = 8, 0.03, 10
     local akTarget, akChar, akPhase, akSince, akCash0
+    local akTool, akAmmo, akAmmoT, akFails = nil, 0, 0, 0
+    local akReloadT, akReloads, akPause = 0, 0, 0
+    local weaponBan = {}
+    local weaponMode = {}
+    local firstSeen = setmetatable({}, {__mode = "k"})
     local akWeapons = {}
     local weaponHolder
     local blacklist = {}
@@ -1286,13 +1291,26 @@ do
         end
     end
 
+    local function modeOf(tool)
+        local m = weaponMode[tool.Name]
+        if m then return m end
+        return tool.Name:lower():find("lmg", 1, true) and "hold" or "pulse"
+    end
+
     local function fire(tool)
-        if os.clock() - lastShot < 0.06 then return end
+        if modeOf(tool) == "hold" then
+            if heldTool ~= tool then
+                heldTool = tool
+                pcall(function() tool:Activate() end)
+            end
+            return
+        end
+        if os.clock() - lastShot < 0.1 then return end
         lastShot = os.clock()
         heldTool = tool
         pcall(function() tool:Activate() end)
-        task.defer(function()
-            if heldTool == tool then
+        task.delay(0.04, function()
+            if heldTool == tool and modeOf(tool) == "pulse" then
                 heldTool = nil
                 pcall(function() tool:Deactivate() end)
             end
@@ -1301,14 +1319,20 @@ do
 
     local function allowed(t)
         if not t:IsA("Tool") then return false end
+        if weaponBan[t.Name] and weaponBan[t.Name] > os.clock() then return false end
         if #akWeapons == 0 then return t:FindFirstChild("Ammo") ~= nil end
         return table.find(akWeapons, t.Name) ~= nil
     end
 
     local function protected(ch)
-        return ch:FindFirstChildOfClass("ForceField") ~= nil
-            or ch:FindFirstChild("ForceField") ~= nil
-            or ch:FindFirstChild("Forcefield") ~= nil
+        local now = os.clock()
+        if not firstSeen[ch] then firstSeen[ch] = now end
+        if now - firstSeen[ch] < 2.5 then return true end
+        if ch:FindFirstChildOfClass("ForceField") then return true end
+        for _, c in ipairs(ch:GetChildren()) do
+            if c.Name:lower() == "forcefield" then return true end
+        end
+        return false
     end
 
     local function bodyParts(ch)
@@ -1329,7 +1353,7 @@ do
                 local ch = p.Character
                 local hum = ch and ch:FindFirstChildOfClass("Humanoid")
                 local r = ch and ch:FindFirstChild("HumanoidRootPart")
-                if hum and r and hum.Health > 0 and not isKO(ch) and not protected(ch) then
+                if hum and r and hum.Health > 0 and not protected(ch) then
                     local d = (r.Position - me.Position).Magnitude
                     if not bestD or d < bestD then best, bestD = p, d end
                 end
@@ -1355,7 +1379,12 @@ do
         if not akTarget then
             akTarget = pickTarget()
             if not akTarget then return end
-            akChar, akPhase, akSince = akTarget.Character, "shoot", os.clock()
+            akChar, akSince = akTarget.Character, os.clock()
+            if isKO(akChar) then
+                akPhase, akCash0 = "stomp", cashValue()
+            else
+                akPhase = "shoot"
+            end
             notify("Auto kill: " .. akTarget.DisplayName)
         end
 
@@ -1406,6 +1435,7 @@ do
                     for _, t in ipairs(bp:GetChildren()) do
                         if allowed(t) then
                             pcall(function() hum:EquipTool(t) end)
+                            akPause = os.clock() + 0.3
                             break
                         end
                     end
@@ -1424,6 +1454,48 @@ do
             end
             local st = silent()
             if st then st.Force = {Part = head, Pos = head.Position} end
+
+            local now = os.clock()
+            if now < akPause then return end
+            local ammo = tool:FindFirstChild("Ammo")
+            if ammo then
+                if tool ~= akTool then
+                    akTool, akAmmo, akAmmoT, akFails = tool, ammo.Value, now, 0
+                elseif ammo.Value ~= akAmmo then
+                    akAmmo, akAmmoT, akFails = ammo.Value, now, 0
+                end
+                if ammo.Value <= 0 then
+                    release()
+                    if now - akReloadT > 3 then
+                        akReloadT = now
+                        akReloads += 1
+                        local ev = mainEvent()
+                        if ev then pcall(function() ev:FireServer("Reload", tool) end) end
+                        if akReloads >= 3 then
+                            akReloads = 0
+                            weaponBan[tool.Name] = now + 30
+                            notify(tool.Name .. " is out of ammo")
+                            pcall(function() hum:UnequipTools() end)
+                        end
+                    end
+                    return
+                end
+                akReloads = 0
+                if now - akAmmoT > 1.2 then
+                    akFails += 1
+                    akAmmoT = now
+                    weaponMode[tool.Name] = (modeOf(tool) == "hold") and "pulse" or "hold"
+                    release()
+                    pcall(function() hum:UnequipTools() end)
+                    akPause = now + 0.4
+                    if akFails >= 3 then
+                        akFails = 0
+                        weaponBan[tool.Name] = now + 20
+                        notify("Shots not registering with " .. tool.Name .. ", switching")
+                    end
+                    return
+                end
+            end
             fire(tool)
         else
             local st = silent()
@@ -1437,7 +1509,7 @@ do
             local part = parts[(math.floor((os.clock() - akSince) / 1) % #parts) + 1] or troot
             me.CFrame = CFrame.new(part.Position + Vector3.new(0, 3, 0))
             me.AssemblyLinearVelocity = Vector3.zero
-            if os.clock() - lastStomp > 0.1 then
+            if os.clock() - lastStomp > 0.05 then
                 lastStomp = os.clock()
                 local ev = mainEvent()
                 if ev then pcall(function() ev:FireServer("Stomp") end) end
@@ -1458,6 +1530,7 @@ do
         if not on then return end
         akOn = true
         blacklist = {}
+        weaponBan = {}
         conn = RunService.Heartbeat:Connect(step)
         RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 2, function()
             if not (akOn and akTarget and akPhase == "shoot") then return end
@@ -1537,7 +1610,7 @@ do
     new("UIListLayout", {Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder}, weaponHolder)
     refreshWeaponRows()
 
-    note("Works best in first person. Picks the closest living, non-KO'd, non-ally player and teleports randomly around them while shooting with an allowed weapon (any gun with an Ammo value if none are chosen). Once they're KO'd it teleports onto their ragdoll and stomps, and moves to the next player as soon as your cash goes up. Never uses your real mouse.", 120)
+    note("Works best in first person. Picks the closest living, non-ally player without spawn protection. If they're standing it teleports randomly around them and shoots with an allowed weapon (any gun with an Ammo value if none are chosen); if they're already KO'd it goes straight to their ragdoll and stomps. Automatic weapons like the LMG are held down, other guns are tapped, and it switches style by itself if a gun's ammo stops dropping. It moves to the next player as soon as your cash goes up.", 140)
 end
 
 section("Info")
