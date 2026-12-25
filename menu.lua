@@ -638,97 +638,12 @@ newTab("Da Hood")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local function mainEvent() return ReplicatedStorage:FindFirstChild("MainEvent") end
 
-section("Grab protection")
-local function breakGrab()
-    local ch = LP.Character
-    local gc = ch and ch:FindFirstChild("GRABBING_CONSTRAINT")
-    if gc then
-        gc:Destroy()
-        return true
-    end
-    return false
-end
-local antiGrabConn
-toggle("Anti-grab", function(on)
-    if antiGrabConn then antiGrabConn:Disconnect() antiGrabConn = nil end
-    if on then
-        antiGrabConn = RunService.Heartbeat:Connect(function() breakGrab() end)
-    end
-end)
-local function doBreakGrab()
-    notify(breakGrab() and "Grab broken" or "You're not being grabbed")
-end
-button("Break grab now", doBreakGrab)
-registerFeature("Break grab now", doBreakGrab)
-note("Da Hood puts a GRABBING_CONSTRAINT on your character while you're grabbed. Anti-grab deletes it every frame, which frees you on your side. A client script can't reset the grabber's own state.", 66)
-
-section("TP walk")
-local tpwalkConn
-local tpwalkSpeed = 1
-toggle("TP walk", function(on)
-    if tpwalkConn then tpwalkConn:Disconnect() tpwalkConn = nil end
-    if on then
-        tpwalkConn = RunService.Heartbeat:Connect(function(dt)
-            local hum, root = myHum(), myRoot()
-            if hum and root and hum.MoveDirection.Magnitude > 0 then
-                root.CFrame = root.CFrame + hum.MoveDirection * tpwalkSpeed * dt * 60
-            end
-        end)
-    end
-end)
-slider("TP walk speed", 0.1, 5, tpwalkSpeed, 0.1, function(v) tpwalkSpeed = v end)
-
-section("Actions")
-local stompOn = false
-toggle("Auto stomp", function(on)
-    stompOn = on
-    if on then
-        task.spawn(function()
-            while stompOn do
-                local ev = mainEvent()
-                if ev then pcall(function() ev:FireServer("Stomp") end) end
-                task.wait(0.15)
-            end
-        end)
-    end
-end)
-note("Auto stomp repeatedly fires Da Hood's Stomp remote (ReplicatedStorage.MainEvent).", 30)
-
-section("Anti-stomp")
-local antiStompConn
-local stompDistance = 30
-local lastReset = 0
-
 local function isKO(char)
     local be = char and char:FindFirstChild("BodyEffects")
     local ko = be and be:FindFirstChild("K.O")
     return ko ~= nil and ko.Value == true
 end
 
-toggle("Anti-stomp", function(on)
-    if antiStompConn then antiStompConn:Disconnect() antiStompConn = nil end
-    if on then
-        antiStompConn = RunService.Heartbeat:Connect(function()
-            local ch, root = LP.Character, myRoot()
-            if not ch or not root or not isKO(ch) then return end
-            if os.clock() - lastReset < 2 then return end
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LP then
-                    local pch = p.Character
-                    local r = pch and pch:FindFirstChild("HumanoidRootPart")
-                    if r and not isKO(pch) and (r.Position - root.Position).Magnitude <= stompDistance then
-                        lastReset = os.clock()
-                        notify("Anti-stomp: resetting")
-                        ch:Destroy()
-                        return
-                    end
-                end
-            end
-        end)
-    end
-end)
-slider("Anti-stomp distance", 5, 60, stompDistance, 1, function(v) stompDistance = v end)
-note("While you're KO'd, if a player who isn't KO'd gets within this distance, your character is destroyed so you respawn instead of being stomped.", 54)
 
 section("Teleports")
 local function partOf(inst)
@@ -789,6 +704,245 @@ button("Teleport to shop item", function()
     if teleportNear(part) then notify("Teleported to " .. selectedShop) end
 end)
 note("The dealer is found by name in the workspace when you click, so it only works if the game has an object named 'dealer' loaded. Shop items come from workspace.Ignored.Shop.", 66)
+
+section("Grab protection")
+local function breakGrab()
+    local ch = LP.Character
+    local gc = ch and ch:FindFirstChild("GRABBING_CONSTRAINT")
+    if gc then
+        gc:Destroy()
+        return true
+    end
+    return false
+end
+local antiGrabConn
+toggle("Anti-grab", function(on)
+    if antiGrabConn then antiGrabConn:Disconnect() antiGrabConn = nil end
+    if on then
+        antiGrabConn = RunService.Heartbeat:Connect(function() breakGrab() end)
+    end
+end)
+local function doBreakGrab()
+    notify(breakGrab() and "Grab broken" or "You're not being grabbed")
+end
+button("Break grab now", doBreakGrab)
+registerFeature("Break grab now", doBreakGrab)
+note("Da Hood puts a GRABBING_CONSTRAINT on your character while you're grabbed. Anti-grab deletes it every frame, which frees you on your side. A client script can't reset the grabber's own state.", 66)
+
+section("TP walk")
+local tpwalkConn
+local tpwalkSpeed = 1
+toggle("TP walk", function(on)
+    if tpwalkConn then tpwalkConn:Disconnect() tpwalkConn = nil end
+    if on then
+        tpwalkConn = RunService.Heartbeat:Connect(function(dt)
+            local hum, root = myHum(), myRoot()
+            if hum and root and hum.MoveDirection.Magnitude > 0 then
+                root.CFrame = root.CFrame + hum.MoveDirection * tpwalkSpeed * dt * 60
+            end
+        end)
+    end
+end)
+slider("TP walk speed", 0.1, 5, tpwalkSpeed, 0.1, function(v) tpwalkSpeed = v end)
+
+section("Actions")
+local stompOn = false
+local stompRange = 12
+toggle("Auto stomp", function(on)
+    stompOn = on
+    if on then
+        task.spawn(function()
+            while stompOn do
+                local root = myRoot()
+                local ev = mainEvent()
+                if root and ev then
+                    local nearest, nearestD
+                    for _, p in ipairs(Players:GetPlayers()) do
+                        if p ~= LP then
+                            local ch = p.Character
+                            local r = ch and ch:FindFirstChild("HumanoidRootPart")
+                            if r and isKO(ch) then
+                                local d = (r.Position - root.Position).Magnitude
+                                if d <= stompRange and (not nearestD or d < nearestD) then
+                                    nearest, nearestD = p, d
+                                end
+                            end
+                        end
+                    end
+                    if nearest and not allies[nearest.UserId] then
+                        pcall(function() ev:FireServer("Stomp") end)
+                    end
+                end
+                task.wait(0.15)
+            end
+        end)
+    end
+end)
+slider("Auto stomp range", 5, 30, stompRange, 1, function(v) stompRange = v end)
+note("Only stomps when a KO'd player is within range, and never when the nearest KO'd player is an ally.", 30)
+
+section("Anti-stomp")
+local antiStompConn
+local stompDistance = 30
+local lastReset = 0
+
+toggle("Anti-stomp", function(on)
+    if antiStompConn then antiStompConn:Disconnect() antiStompConn = nil end
+    if on then
+        antiStompConn = RunService.Heartbeat:Connect(function()
+            local ch, root = LP.Character, myRoot()
+            if not ch or not root or not isKO(ch) then return end
+            if os.clock() - lastReset < 2 then return end
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LP then
+                    local pch = p.Character
+                    local r = pch and pch:FindFirstChild("HumanoidRootPart")
+                    if r and not isKO(pch) and (r.Position - root.Position).Magnitude <= stompDistance then
+                        lastReset = os.clock()
+                        notify("Anti-stomp: resetting")
+                        ch:Destroy()
+                        return
+                    end
+                end
+            end
+        end)
+    end
+end)
+slider("Anti-stomp distance", 5, 60, stompDistance, 1, function(v) stompDistance = v end)
+note("While you're KO'd, if a player who isn't KO'd gets within this distance, your character is destroyed so you respawn instead of being stomped.", 54)
+
+section("Exclusive")
+local canClick = type(fireclickdetector) == "function"
+local function shopFolder()
+    local ig = workspace:FindFirstChild("Ignored")
+    return ig and ig:FindFirstChild("Shop")
+end
+local function dropFolder()
+    local ig = workspace:FindFirstChild("Ignored")
+    return ig and ig:FindFirstChild("Drop")
+end
+local function cashValue()
+    local df = LP:FindFirstChild("DataFolder")
+    local cur = df and df:FindFirstChild("Currency")
+    return cur and cur.Value or 0
+end
+
+-- No slowdown
+local noSlowConn
+toggle("No slowdown", function(on)
+    if noSlowConn then noSlowConn:Disconnect() noSlowConn = nil end
+    if on then
+        noSlowConn = RunService.Heartbeat:Connect(function()
+            local ch = LP.Character
+            local be = ch and ch:FindFirstChild("BodyEffects")
+            local mv = be and be:FindFirstChild("Movement")
+            if not mv then return end
+            for _, n in ipairs({"NoJumping", "ReduceWalk", "NoWalkSpeed"}) do
+                local o = mv:FindFirstChild(n)
+                if o then o:Destroy() end
+            end
+        end)
+    end
+end)
+
+-- Auto reload
+local reloadOn = false
+toggle("Auto reload", function(on)
+    reloadOn = on
+    if on then
+        task.spawn(function()
+            while reloadOn do
+                local ch = LP.Character
+                local tool = ch and ch:FindFirstChildOfClass("Tool")
+                local ammo = tool and tool:FindFirstChild("Ammo")
+                local ev = mainEvent()
+                if ev and ammo and ammo.Value <= 0 then
+                    pcall(function() ev:FireServer("Reload", tool) end)
+                    task.wait(1.5)
+                end
+                task.wait(0.2)
+            end
+        end)
+    end
+end)
+
+-- Auto armor
+local armorOn = false
+toggle("Auto armor", function(on)
+    armorOn = on
+    if on then
+        task.spawn(function()
+            while armorOn do
+                local ch, root = LP.Character, myRoot()
+                local be = ch and ch:FindFirstChild("BodyEffects")
+                local armor = be and be:FindFirstChild("Armor")
+                local shop = shopFolder()
+                if canClick and armor and shop and root and not isKO(ch) and armor.Value <= 0 then
+                    local item
+                    for _, c in ipairs(shop:GetChildren()) do
+                        if c.Name:lower():find("armor") and c:FindFirstChild("ClickDetector") and c:FindFirstChild("Head") then
+                            local priceStr = c.Name:match("%$([%d,]+)") or "0"
+                            priceStr = priceStr:gsub(",", "")
+                            if cashValue() >= (tonumber(priceStr) or 0) then
+                                item = c
+                                break
+                            end
+                        end
+                    end
+                    if item then
+                        local home = root.CFrame
+                        root.CFrame = item.Head.CFrame
+                        task.wait(0.3)
+                        for _ = 1, 2 do
+                            pcall(fireclickdetector, item.ClickDetector)
+                            task.wait(0.15)
+                        end
+                        root.CFrame = home
+                        task.wait(2)
+                    end
+                end
+                task.wait(0.5)
+            end
+        end)
+    end
+end)
+
+-- Auto collect cash drops
+local cashOn, cashTp = false, false
+toggle("Auto collect cash drops", function(on)
+    cashOn = on
+    if on then
+        task.spawn(function()
+            while cashOn do
+                local drop, root, ch = dropFolder(), myRoot(), LP.Character
+                if canClick and drop and root and ch and not isKO(ch) then
+                    for _, d in ipairs(drop:GetChildren()) do
+                        if not cashOn then break end
+                        if d.Name == "MoneyDrop" and d:IsA("BasePart") and d.Position.Y > -50 then
+                            local cd = d:FindFirstChildOfClass("ClickDetector")
+                            if cd then
+                                local dist = (d.Position - root.Position).Magnitude
+                                if dist <= 18 then
+                                    pcall(fireclickdetector, cd)
+                                elseif cashTp and dist <= 300 then
+                                    local home = root.CFrame
+                                    root.CFrame = d.CFrame
+                                    task.wait(0.15)
+                                    pcall(fireclickdetector, cd)
+                                    task.wait(0.1)
+                                    root.CFrame = home
+                                end
+                            end
+                        end
+                    end
+                end
+                task.wait(0.25)
+            end
+        end)
+    end
+end)
+toggle("Cash collect: teleport to drops", function(on) cashTp = on end)
+note("No slowdown removes the game's slow effects. Auto reload fires the Reload remote when your gun's Ammo hits 0. Auto armor buys armor from the shop when yours is 0 and you can afford it, then returns you. Cash collect picks up MoneyDrops within 18 studs; teleport mode flies to drops up to 300 studs away and back.", 110)
 
 section("Info")
 local cashLbl = note("Cash: ...", 18)
@@ -959,18 +1113,18 @@ silentToggle = toggle("Silent aim", function(on)
 end)
 toggle("Show silent FOV", function(on) Settings.ShowSilentFOV = on end)
 slider("Silent FOV radius", 20, 800, Settings.SilentFOV, 5, function(v) Settings.SilentFOV = v end)
-slider("Prediction", 0, 0.3, Settings.Prediction, 0.005, function(v)
-    Settings.Prediction = v
-    state.Prediction = v
-end)
 note("Shots go to the closest enemy inside the circle. Uses the target part, team and wall checks above. Allies are skipped.", 42)
 
 section("Auto prediction")
 toggle("Auto prediction", function(on) Settings.AutoPred = on end).Set(true)
 slider("Ping scale", 0, 2, Settings.PingScale, 0.05, function(v) Settings.PingScale = v end)
 slider("Distance (ms per 100 studs)", 0, 100, Settings.DistMs, 1, function(v) Settings.DistMs = v end)
+slider("Manual prediction (auto off)", 0, 0.3, Settings.Prediction, 0.005, function(v)
+    Settings.Prediction = v
+    state.Prediction = v
+end)
 local pingLbl = note("Ping: ...", 18)
-note("Predicts where the target will be: lead time = your ping x ping scale + extra time for distance, applied to the target's measured velocity. Used by both aimlock and silent aim. The Prediction slider above is only used when this is off.", 80)
+note("Predicts where the target will be: lead time = your ping x ping scale + extra time for distance, applied to the target's measured velocity. Applies to both aimlock and silent aim. When this is off, both use the manual prediction slider (seconds of lead) instead.", 80)
 
 --// TAB: VISUALS
 newTab("Visuals")
@@ -1363,6 +1517,14 @@ local function predictedPos(part)
     return out
 end
 
+local function aimPoint(part)
+    if Settings.AutoPred then return predictedPos(part) end
+    local plr = part.Parent and Players:GetPlayerFromCharacter(part.Parent)
+    local d = plr and velData[plr]
+    local vel = d and d.vel or Vector3.zero
+    return part.Position + vel * Settings.Prediction
+end
+
 local function isDowned(char)
     local be = char:FindFirstChild("BodyEffects")
     local ko = be and be:FindFirstChild("K.O")
@@ -1463,7 +1625,7 @@ RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Camera.Value + 1, func
     end
     local t = getTarget(Settings.FOV)
     if t then
-        local aimAt = Settings.AutoPred and predictedPos(t) or t.Position
+        local aimAt = aimPoint(t)
         local goal = CFrame.new(c.CFrame.Position, aimAt)
         c.CFrame = c.CFrame:Lerp(goal, Settings.Smooth)
     end
@@ -1489,13 +1651,7 @@ local loop = RunService.RenderStepped:Connect(function()
     if Settings.Silent then
         local t = getTarget(Settings.SilentFOV)
         state.Target = t
-        if t then
-            if Settings.AutoPred then
-                state.AimPos = predictedPos(t)
-            else
-                state.AimPos = t.Position + t.AssemblyLinearVelocity * Settings.Prediction
-            end
-        end
+        if t then state.AimPos = aimPoint(t) end
     else
         state.Target = nil
     end
@@ -1580,6 +1736,10 @@ unloadMenu = function()
     if _G.__ExtraCleanup then _G.__ExtraCleanup() end
     stopFly() stopSpectate()
     stompOn = false
+    reloadOn = false
+    armorOn = false
+    cashOn = false
+    if noSlowConn then noSlowConn:Disconnect() end
     if antiGrabConn then antiGrabConn:Disconnect() end
     if antiStompConn then antiStompConn:Disconnect() end
     if tpwalkConn then tpwalkConn:Disconnect() end
